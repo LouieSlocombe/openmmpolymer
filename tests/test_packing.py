@@ -214,6 +214,23 @@ def test_check_packing_catches_molecules_on_top_of_each_other() -> None:
         check_packing(*_two_dimers(0.33))
 
 
+def test_check_packing_allows_packmol_precision_below_the_tolerance() -> None:
+    """A converged packmol cell can hold a heavy-atom pair at 0.19998 nm.
+
+    The limit equals packmol's default tolerance and packmol stops within its
+    own precision of it; a strict test rejected such a cell, and with a fixed
+    seed every retry too. The dimers end at 0.153 nm, so the gap is the
+    separation less 0.153.
+    """
+    check_packing(*_two_dimers(0.153 + 0.19998))
+
+
+def test_check_packing_slack_is_too_small_to_hide_an_overlap() -> None:
+    """0.002 nm under the limit is still a fault."""
+    with pytest.raises(PackmolError, match="different molecules"):
+        check_packing(*_two_dimers(0.153 + 0.198))
+
+
 def test_check_packing_lets_hydrogens_come_closer() -> None:
     """Where either atom is a hydrogen the limit is 0.15 nm, not 0.20."""
     check_packing(*_two_dimers(0.33, "H"))
