@@ -71,6 +71,15 @@ _MAX_BOND_NM = 0.25
 _MIN_HEAVY_NM = 0.20
 _MIN_HYDROGEN_NM = 0.15
 
+#: How far below :data:`_MIN_HEAVY_NM` a heavy-atom pair may sit, in nanometres.
+#: The heavy-atom limit equals packmol's default tolerance, and packmol stops
+#: once every distance is within its own numerical precision of it, so a
+#: converged cell can hold a pair a few 1e-5 nm short (one held 0.19998 nm, and
+#: with a fixed seed every retry failed the same way). 0.001 nm is far above
+#: that precision and far below anything a minimiser notices; a real overlap is
+#: still caught. The hydrogen limit is already below the tolerance.
+_CONTACT_SLACK_NM = 0.001
+
 #: The largest ring the ring-spearing check looks for.
 _MAX_RING_SIZE = 8
 
@@ -597,12 +606,12 @@ def _check_contacts(topology: Any, positions_nm: npt.NDArray[np.float64]) -> Non
             limit = (
                 _MIN_HYDROGEN_NM
                 if is_hydrogen[index] or is_hydrogen[other]
-                else _MIN_HEAVY_NM
+                else _MIN_HEAVY_NM - _CONTACT_SLACK_NM
             )
             if distance < limit:
                 raise PackmolError(
                     f"Atoms {index} and {other} are in different molecules but "
-                    f"{distance:.3f} nm apart, against a limit of {limit} nm. "
+                    f"{distance:.4f} nm apart, against a limit of {limit:.3f} nm. "
                     "Raise the packmol tolerance, or pack at a lower density."
                 )
 
