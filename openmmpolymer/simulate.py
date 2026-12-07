@@ -414,6 +414,16 @@ def _open(
     prefix = Path(output_prefix)
     started = time.monotonic()
     system = mm.XmlSerializer.deserialize(run.system_xml)
+    if state_in is not None:
+        # PME sizes its grid from the System's default box when the Context is
+        # built, and never again. system.xml carries the packed cell, so a
+        # stage that starts from a compressed state would otherwise integrate
+        # on a grid sized for the packed cell: as accurate, but in a cell
+        # packed at 0.05 g/cm3 and densified to ~1.1, 480^3 points where
+        # 168^3 meet the same tolerance, and 8x slower per step.
+        system.setDefaultPeriodicBoxVectors(
+            *read_state(state_in).getPeriodicBoxVectors()
+        )
     if barostat is not None:
         system.addForce(
             make_barostat(
