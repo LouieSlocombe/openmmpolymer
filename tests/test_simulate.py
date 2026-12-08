@@ -330,8 +330,15 @@ def test_an_npt_state_loads_into_an_nvt_stage(
     assert nvt.steps > 0
 
 
-def _state_in_a_smaller_cell(run: Any, box_nm: float, path: Path) -> str:
-    """Write *run*'s packed cell, shrunk affinely into a cube of *box_nm*."""
+def _state_in_a_smaller_cell(
+    run: Any, box_nm: float, path: Path, *, jitter_nm: float = 0.0
+) -> str:
+    """Write *run*'s packed cell, shrunk affinely into a cube of *box_nm*.
+
+    *jitter_nm* displaces every atom by a seeded Gaussian of that width, which
+    breaks the lattice's symmetry: on the perfect lattice the forces cancel to
+    PME noise, and nothing can be compared relative to them.
+    """
     system = mm.XmlSerializer.deserialize(run.system_xml)
     context = mm.Context(
         system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference")
@@ -339,7 +346,12 @@ def _state_in_a_smaller_cell(run: Any, box_nm: float, path: Path) -> str:
     packed = run.box.box_nm[0]
     edge = mm.Vec3(box_nm, 0, 0), mm.Vec3(0, box_nm, 0), mm.Vec3(0, 0, box_nm)
     context.setPeriodicBoxVectors(*(vector * unit.nanometer for vector in edge))
-    context.setPositions(np.asarray(run.box.positions_nm) * box_nm / packed)
+    positions = np.asarray(run.box.positions_nm) * box_nm / packed
+    if jitter_nm:
+        positions = positions + np.random.default_rng(13).normal(
+            0.0, jitter_nm, positions.shape
+        )
+    context.setPositions(positions)
     context.setVelocitiesToTemperature(120.0, 5)
     state = context.getState(getPositions=True, getVelocities=True)
     path.write_text(mm.XmlSerializer.serialize(state))
@@ -383,7 +395,11 @@ def test_the_pme_grid_follows_the_incoming_cell(argon_box: Any, tmp_path: Path) 
         seed=11,
         system=system,
     )
-    state_in = _state_in_a_smaller_cell(run, 1.8, tmp_path / "small.xml")
+    # Off-lattice, so the forces are O(1) kJ/mol/nm rather than the PME noise
+    # left on a symmetric lattice, and a relative tolerance means something.
+    state_in = _state_in_a_smaller_cell(
+        run, 1.8, tmp_path / "small.xml", jitter_nm=0.02
+    )
 
     def grid_energy_forces(simulation: Any) -> tuple[Any, float, np.ndarray]:
         state = simulation.context.getState(getEnergy=True, getForces=True)
@@ -407,6 +423,7 @@ def test_the_pme_grid_follows_the_incoming_cell(argon_box: Any, tmp_path: Path) 
     assert all(n < m for n, m in zip(stage[0], packed[0], strict=True))
     assert stage[1] == pytest.approx(packed[1], rel=1e-3, abs=0.5)
     rms = np.sqrt(np.mean(packed[2] ** 2))
+    assert rms > 0.1
     assert np.sqrt(np.mean((stage[2] - packed[2]) ** 2)) < 5e-3 * rms
 
 
