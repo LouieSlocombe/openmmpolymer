@@ -386,25 +386,22 @@ def test_the_pme_grid_follows_the_incoming_cell(argon_box: Any, tmp_path: Path) 
     state_in = _state_in_a_smaller_cell(run, 1.8, tmp_path / "small.xml")
 
     def grid_energy_forces(simulation: Any) -> tuple[Any, float, np.ndarray]:
-        force = next(
-            f for f in simulation.system.getForces() if isinstance(f, mm.NonbondedForce)
-        )
-        grid = force.getPMEParametersInContext(simulation.context)[1:]
         state = simulation.context.getState(getEnergy=True, getForces=True)
         energy = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
         forces = state.getForces(asNumpy=True).value_in_unit(
             unit.kilojoule_per_mole / unit.nanometer
         )
+        force = next(
+            f for f in simulation.system.getForces() if isinstance(f, mm.NonbondedForce)
+        )
+        grid = force.getPMEParametersInContext(simulation.context)[1:]
         return grid, energy, np.asarray(forces)
 
     stage = grid_energy_forces(_probe(run, state_in=state_in))
-    packed_system = mm.XmlSerializer.deserialize(run.system_xml)
-    old = app.Simulation(
-        run.box.topology,
-        packed_system,
-        mm.VerletIntegrator(0.001),
-        mm.Platform.getPlatformByName("CPU"),
-    )
+    # The construction before the fix: a stage opened in the packed cell (no
+    # incoming state, so the default box is system.xml's), then moved into the
+    # incoming state's cell, which is all the old _open did with state_in.
+    old = _probe(run)
     simulate._initialise(run, old, "probe", state_in, 120.0)
     packed = grid_energy_forces(old)
     assert all(n < m for n, m in zip(stage[0], packed[0], strict=True))
@@ -429,18 +426,22 @@ def test_pushoff_climbs_a_ladder_of_timesteps(
     assert Path(result.final_state).is_file()
 
 
-def test_compress_walks_the_pressure_ladder(
-    argon_run: Any, minimised: StageResult
-) -> None:
-    """A density is recorded at every rung, so the run can be read afterwards."""
+def test_compress_walks_the_pressure_ladder(argon_scan_run: Any) -> None:
+    """A density is recorded at every rung, so the run can be read afterwards.
+
+    On the 216-atom cell: at 200 bar the 64-atom one heads for a liquid density
+    whose edge is below twice its cutoff, and whether OpenMM refuses a step
+    before the rung ends depends on the trajectory (it did on a 16-thread CPU).
+    """
+    start = run_minimise(argon_scan_run, "00_minimise", temperature_k=100.0)
     result = run_compress(
-        argon_run,
+        argon_scan_run,
         "01_compress",
         temperature_k=100.0,
         pressures_bar=(1.0, 200.0, 1.0),
         duration_ps_each=1.0,
         barostat_frequency=5,
-        state_in=minimised.final_state,
+        state_in=start.final_state,
     )
     assert result.samples["segment_pressure_bar"] == [1.0, 200.0, 1.0]
     assert len(result.samples["segment_density_g_cm3"]) == 3
