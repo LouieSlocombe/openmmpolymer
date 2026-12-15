@@ -330,6 +330,103 @@ def test_an_npt_state_loads_into_an_nvt_stage(
     assert nvt.steps > 0
 
 
+def _state_in_a_smaller_cell(
+    run: Any, box_nm: float, path: Path, *, jitter_nm: float = 0.0
+) -> str:
+    """Write *run*'s packed cell, shrunk affinely into a cube of *box_nm*.
+
+    *jitter_nm* displaces every atom by a seeded Gaussian of that width, which
+    breaks the lattice's symmetry: on the perfect lattice the forces cancel to
+    PME noise, and nothing can be compared relative to them.
+    """
+    system = mm.XmlSerializer.deserialize(run.system_xml)
+    context = mm.Context(
+        system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference")
+    )
+    packed = run.box.box_nm[0]
+    edge = mm.Vec3(box_nm, 0, 0), mm.Vec3(0, box_nm, 0), mm.Vec3(0, 0, box_nm)
+    context.setPeriodicBoxVectors(*(vector * unit.nanometer for vector in edge))
+    positions = np.asarray(run.box.positions_nm) * box_nm / packed
+    if jitter_nm:
+        positions = positions + np.random.default_rng(13).normal(
+            0.0, jitter_nm, positions.shape
+        )
+    context.setPositions(positions)
+    context.setVelocitiesToTemperature(120.0, 5)
+    state = context.getState(getPositions=True, getVelocities=True)
+    path.write_text(mm.XmlSerializer.serialize(state))
+    return str(path)
+
+
+def test_a_stage_builds_its_context_in_the_cell_it_starts_from(
+    argon_run: Any, tmp_path: Path
+) -> None:
+    """The System's default box is the incoming state's, not the packed cell's.
+
+    PME sizes its grid from the default box when the Context is built; a stage
+    from a compressed state built on the packed cell keeps a grid many times
+    too fine for its cell.
+    """
+    state_in = _state_in_a_smaller_cell(argon_run, 2.0, tmp_path / "small.xml")
+    simulation = _probe(argon_run, state_in=state_in)
+    default = simulation.system.getDefaultPeriodicBoxVectors()
+    live = simulation.context.getState().getPeriodicBoxVectors()
+    for axis in range(3):
+        assert default[axis][axis].value_in_unit(unit.nanometer) == pytest.approx(2.0)
+        assert live[axis][axis].value_in_unit(unit.nanometer) == pytest.approx(2.0)
+    packed = _probe(argon_run).system.getDefaultPeriodicBoxVectors()
+    assert packed[0][0].value_in_unit(unit.nanometer) == pytest.approx(2.4)
+
+
+def test_the_pme_grid_follows_the_incoming_cell(argon_box: Any, tmp_path: Path) -> None:
+    """Same grid as a Context built fresh in the smaller cell, and coarser
+    than the packed cell's; energy and forces unchanged within PME tolerance."""
+    box, system = argon_box
+    nonbonded = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+    nonbonded.setNonbondedMethod(mm.NonbondedForce.PME)
+    nonbonded.setEwaldErrorTolerance(5e-4)
+    for index in range(nonbonded.getNumParticles()):
+        _, sigma, epsilon = nonbonded.getParticleParameters(index)
+        nonbonded.setParticleParameters(index, 0.2 * (-1) ** index, sigma, epsilon)
+    run = prepare_run(
+        box,
+        PolymerForceField("unused.xml", (), "AR", "smirnoff"),
+        platform="CPU",
+        seed=11,
+        system=system,
+    )
+    # Off-lattice, so the forces are O(1) kJ/mol/nm rather than the PME noise
+    # left on a symmetric lattice, and a relative tolerance means something.
+    state_in = _state_in_a_smaller_cell(
+        run, 1.8, tmp_path / "small.xml", jitter_nm=0.02
+    )
+
+    def grid_energy_forces(simulation: Any) -> tuple[Any, float, np.ndarray]:
+        state = simulation.context.getState(getEnergy=True, getForces=True)
+        energy = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+        forces = state.getForces(asNumpy=True).value_in_unit(
+            unit.kilojoule_per_mole / unit.nanometer
+        )
+        force = next(
+            f for f in simulation.system.getForces() if isinstance(f, mm.NonbondedForce)
+        )
+        grid = force.getPMEParametersInContext(simulation.context)[1:]
+        return grid, energy, np.asarray(forces)
+
+    stage = grid_energy_forces(_probe(run, state_in=state_in))
+    # The construction before the fix: a stage opened in the packed cell (no
+    # incoming state, so the default box is system.xml's), then moved into the
+    # incoming state's cell, which is all the old _open did with state_in.
+    old = _probe(run)
+    simulate._initialise(run, old, "probe", state_in, 120.0)
+    packed = grid_energy_forces(old)
+    assert all(n < m for n, m in zip(stage[0], packed[0], strict=True))
+    assert stage[1] == pytest.approx(packed[1], rel=1e-3, abs=0.5)
+    rms = np.sqrt(np.mean(packed[2] ** 2))
+    assert rms > 0.1
+    assert np.sqrt(np.mean((stage[2] - packed[2]) ** 2)) < 5e-3 * rms
+
+
 def test_pushoff_climbs_a_ladder_of_timesteps(
     argon_run: Any, minimised: StageResult
 ) -> None:
@@ -346,18 +443,22 @@ def test_pushoff_climbs_a_ladder_of_timesteps(
     assert Path(result.final_state).is_file()
 
 
-def test_compress_walks_the_pressure_ladder(
-    argon_run: Any, minimised: StageResult
-) -> None:
-    """A density is recorded at every rung, so the run can be read afterwards."""
+def test_compress_walks_the_pressure_ladder(argon_scan_run: Any) -> None:
+    """A density is recorded at every rung, so the run can be read afterwards.
+
+    On the 216-atom cell: at 200 bar the 64-atom one heads for a liquid density
+    whose edge is below twice its cutoff, and whether OpenMM refuses a step
+    before the rung ends depends on the trajectory (it did on a 16-thread CPU).
+    """
+    start = run_minimise(argon_scan_run, "00_minimise", temperature_k=100.0)
     result = run_compress(
-        argon_run,
+        argon_scan_run,
         "01_compress",
         temperature_k=100.0,
         pressures_bar=(1.0, 200.0, 1.0),
         duration_ps_each=1.0,
         barostat_frequency=5,
-        state_in=minimised.final_state,
+        state_in=start.final_state,
     )
     assert result.samples["segment_pressure_bar"] == [1.0, 200.0, 1.0]
     assert len(result.samples["segment_density_g_cm3"]) == 3
