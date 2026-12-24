@@ -226,6 +226,10 @@ an interrupted stage is rerun from its recorded input. The periodic snapshot
 is available for manual recovery and is kept separate from that completed
 state.
 
+A stage that failed can be rerun with corrected settings; one that finished
+is reused only under the settings it ran with. A run directory can be moved or
+renamed, and is then read and resumed from where it is.
+
 ### Glass transition
 
 Resolving a transition to a few kelvin needs small steps and long holds, and
