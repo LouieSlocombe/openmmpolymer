@@ -691,7 +691,8 @@ def _validate_identity(manifest: RunManifest, identity: dict[str, Any]) -> None:
     ):
         raise ProtocolError(
             "Cannot resume: starting inputs changed (system, seed, coordinates, "
-            "topology or settings). Use a fresh run directory or rerun with resume=False."
+            "topology or settings). Use a fresh run directory or rerun with "
+            "resume=False."
         )
 
 

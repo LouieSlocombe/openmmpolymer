@@ -356,10 +356,10 @@ def _check_request_record(
     previous = record.get("request")
     if previous is not None and previous != request:
         raise error(
-            f"{path} records a scan run with different settings "
+            f"{path} records a scan run with different settings or starting inputs "
             f"({', '.join(_changed(previous, request)) or 'unknown'}), and "
-            "resuming would keep results measured under the old ones. Settings or starting inputs changed. Run into "
-            "a fresh directory, put the settings back, or rerun with resume=False."
+            "resuming would keep results measured under the old ones. Run into a "
+            "fresh directory, put the settings back, or rerun with resume=False."
         )
 
 
@@ -773,7 +773,7 @@ def write_report_files(
 def report_header(
     run_dir: str | None, *, record_run_dir: bool = True
 ) -> dict[str, Any]:
-    """What every report opens with: the version that wrote it, the run, the versions that produced it.
+    """What every report opens with: this version, the run, and the run's versions.
 
     *run_dir* None is a report with no run behind it, which records no
     versions; *record_run_dir* False keeps the versions but not the path, for

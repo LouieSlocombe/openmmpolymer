@@ -609,7 +609,7 @@ def test_an_explicit_starting_state_is_used_and_fingerprinted(
     assert Path(result.summary.final_state).is_file()
     state_path = Path(prepared.final_state)
     state_path.write_text(state_path.read_text() + "\n")
-    with pytest.raises(TmError, match="inputs changed"):
+    with pytest.raises(TmError, match=r"starting inputs \(state_sha256\)"):
         run_tm_scan(
             argon_run,
             directory,

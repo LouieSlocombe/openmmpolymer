@@ -320,7 +320,8 @@ def melting_scan(spec: TmSpec = DEFAULT_SPEC) -> Protocol:
         spec.max_total_ns,
         error=TmError,
         message=lambda: (
-            f"Heating scan needs {total_ns:g} ns, above max_total_ns={spec.max_total_ns:g}."
+            f"Heating scan needs {total_ns:g} ns, above "
+            f"max_total_ns={spec.max_total_ns:g}."
         ),
     )
     return protocol
@@ -521,7 +522,10 @@ def melting_temperature(
             None,
             None,
             (
-                "Too few temperatures for both branches; extend or refine the heating ladder.",
+                (
+                    "Too few temperatures for both branches; extend or refine the "
+                    "heating ladder."
+                ),
             ),
         )
     temperature = np.asarray(curve.temperature_k, dtype=np.float64)
@@ -536,15 +540,18 @@ def melting_temperature(
         )
     if not volume.supported:
         notes.append(
-            "Specific volume did not resolve a positive discontinuity over a continuous slope change."
+            "Specific volume did not resolve a positive discontinuity over a "
+            "continuous slope change."
         )
     if not enthalpy.supported:
         notes.append(
-            "Enthalpy did not resolve a positive discontinuity over a continuous slope change."
+            "Enthalpy did not resolve a positive discontinuity over a continuous "
+            "slope change."
         )
     if volume.index != enthalpy.index:
         notes.append(
-            "Volume and enthalpy locate different intervals; the transition is ambiguous."
+            "Volume and enthalpy locate different intervals; the transition is "
+            "ambiguous."
         )
     if notes:
         return MeltingTransition(

@@ -323,11 +323,11 @@ class _Live:
         whatever was just done to it, and should not drag the window's average.
 
         What the window was asked for and what it ran at are appended to the
-        four per-window lists in *samples*, created when absent. The duration is recorded
-        rather than inferred because a stage's CSV knows only its total time:
-        a ladder split across stages, or resumed part-way through, would
-        otherwise have its cooling rate worked out wrong rather than reported
-        as unknown.
+        four per-window lists in *samples*, created when absent. The duration
+        is recorded rather than inferred because a stage's CSV knows only its
+        total time: a ladder split across stages, or resumed part-way through,
+        would otherwise have its cooling rate worked out wrong rather than
+        reported as unknown.
 
         Returns:
             The kept measurements, and the mean density and temperature over
@@ -2982,15 +2982,14 @@ def run_relax(
     ramp_steps = 0 if skip or ramp_ps <= 0.0 else live.steps(ramp_ps)
     production_steps = live.steps(duration_ps)
     total_steps = baseline_steps + ramp_steps + production_steps
+    strained = "xyz"[axis] if mode == "tensile" else "".join("xyz"[i] for i in plane)
     log.info(
         "%s: %s step of %+.4f%s, %.1f ps baseline then %.1f ps held at a "
         "locked box from t = %.1f ps, at %.2f fs (%d steps), into %d log bins.",
         live.name,
         mode,
         step_strain,
-        ""
-        if strain_applied
-        else f" on {'xyz'[axis] if mode == 'tensile' else ''.join('xyz'[i] for i in plane)}",
+        "" if strain_applied else f" on {strained}",
         0.0 if strain_applied else baseline_ps,
         duration_ps,
         time_offset_ps,

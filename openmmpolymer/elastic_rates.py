@@ -185,7 +185,8 @@ def _property(name: str) -> RateProperty:
         tuple(ELASTIC_RATE_PROPERTIES),
         name="property_name",
         message=lambda: (
-            f"Unknown elastic property {name!r}; choose {', '.join(ELASTIC_RATE_PROPERTIES)}."
+            f"Unknown elastic property {name!r}; choose "
+            f"{', '.join(ELASTIC_RATE_PROPERTIES)}."
         ),
     )
     return ELASTIC_RATE_PROPERTIES[name]
@@ -298,8 +299,8 @@ def validate_elastic_rate_scan(
         spec.max_total_ns,
         error=MechanicalError,
         message=lambda: (
-            f"The elastic rate scan is {plan.total_ns:.3g} ns across every rate and replica, "
-            f"over the {spec.max_total_ns:.3g} ns budget."
+            f"The elastic rate scan is {plan.total_ns:.3g} ns across every rate and "
+            f"replica, over the {spec.max_total_ns:.3g} ns budget."
         ),
     )
     return plan
@@ -655,7 +656,8 @@ def _observations(
             or np.any(duration <= 0)
         ):
             raise AnalysisError(
-                f"{directory}/{group[0]} needs recorded positive durations for every rung."
+                f"{directory}/{group[0]} needs recorded positive durations for every "
+                "rung."
             )
         if not np.all(np.isfinite(path)) or path.size < 2:
             raise AnalysisError("Every loading path needs at least two finite points.")
@@ -689,7 +691,8 @@ def _observations(
             if any(v is None or not math.isfinite(v) for v in requested):
                 temperature = None
                 notes.append(
-                    "Requested temperature is missing; preparation comparability is unverified."
+                    "Requested temperature is missing; preparation comparability is "
+                    "unverified."
                 )
             elif max(requested) - min(requested) > 1e-8:
                 raise AnalysisError(
@@ -706,7 +709,8 @@ def _observations(
                 pressure = float(recorded_pressure[0])
             else:
                 notes.append(
-                    "Lateral pressure is missing; preparation comparability is unverified."
+                    "Lateral pressure is missing; preparation comparability is "
+                    "unverified."
                 )
         plane: list[float] | None = None
         if name == "shear_modulus":
@@ -960,7 +964,8 @@ def _youngs_observations(
             )
         if not resolved:
             notes.append(
-                f"Rate {rate:.6g} /ns is unresolved, including replica quality and spread."
+                f"Rate {rate:.6g} /ns is unresolved, including replica quality and "
+                "spread."
             )
         observations.append(
             RateObservation(

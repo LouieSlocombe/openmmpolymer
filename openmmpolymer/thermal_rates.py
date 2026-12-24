@@ -113,7 +113,8 @@ def _property(property_name: str) -> RateProperty:
         tuple(THERMAL_RATE_PROPERTIES),
         name="property_name",
         message=lambda: (
-            f"Unknown thermal property {property_name!r}; choose {', '.join(THERMAL_RATE_PROPERTIES)}."
+            f"Unknown thermal property {property_name!r}; choose "
+            f"{', '.join(THERMAL_RATE_PROPERTIES)}."
         ),
     )
     return THERMAL_RATE_PROPERTIES[property_name]
@@ -280,7 +281,8 @@ def run_thermal_rate_scan(
     _property(property_name)
     if property_name == "melting_temperature" and not crystalline:
         raise ThermalRateError(
-            "Tm requires supplied crystalline coordinates; pass crystalline=True only for a prepared crystal."
+            "Tm requires supplied crystalline coordinates; pass crystalline=True only "
+            "for a prepared crystal."
         )
     if spec is None:
         spec = TgSpec() if property_name == "glass_transition" else TmSpec()
@@ -403,7 +405,10 @@ def _check_completed(directory: Path, entry: dict[str, Any]) -> RunManifest:
                 samples,
                 name,
                 expected,
-                message=f"{directory}/{stage['name']} has incomplete or changed thermal ladder/holds.",
+                message=(
+                    f"{directory}/{stage['name']} has incomplete or changed thermal "
+                    "ladder/holds."
+                ),
             )
         if "segment_pressure_bar" in samples:
             require_samples(
@@ -510,13 +515,21 @@ def analyse_thermal_rates(
     directories = _directories(run_dirs, property_name)
     observations: list[RateObservation] = []
     notes: list[str] = [
-        "Thermal rate extrapolations are finite-rate empirical estimates; neither equilibrium nor zero-rate transition temperatures are established.",
-        "Replica uncertainty describes trajectories from the supplied preparation; common coordinates do not establish independent morphology or melt equilibration.",
+        (
+            "Thermal rate extrapolations are finite-rate empirical estimates; neither "
+            "equilibrium nor zero-rate transition temperatures are established."
+        ),
+        (
+            "Replica uncertainty describes trajectories from the supplied "
+            "preparation; common coordinates do not establish independent morphology "
+            "or melt equilibration."
+        ),
     ]
     if property_name == "melting_temperature":
         notes.append(
-            "Heating transitions can depend on superheating, finite size and crystal morphology. "
-            "Density and enthalpy do not prove loss of crystalline order; inspect saved structures or trajectories."
+            "Heating transitions can depend on superheating, finite size and crystal "
+            "morphology. Density and enthalpy do not prove loss of crystalline order; "
+            "inspect saved structures or trajectories."
         )
     for directory, record, entry, manifest in directories:
         metadata = _metadata(directory, record, manifest)
@@ -539,7 +552,8 @@ def analyse_thermal_rates(
                     continue
                 if curve.cooling_rate_k_per_ns is None:
                     raise AnalysisError(
-                        f"Unknown or irregular cooling rate in {directory}/{curve.stage}."
+                        "Unknown or irregular cooling rate in "
+                        f"{directory}/{curve.stage}."
                     )
                 minimum = (
                     TgSpec.min_points_per_branch
@@ -595,7 +609,11 @@ def analyse_thermal_rates(
                 ("No resolved melting bracket.",)
                 if bracket is None
                 else (
-                    f"Finite-grid melting bracket: [{bracket[0]:g}, {bracket[1]:g}] K; this is not a confidence interval or standard error.",
+                    (
+                        f"Finite-grid melting bracket: [{bracket[0]:g}, "
+                        f"{bracket[1]:g}] K; this is not a confidence interval or "
+                        "standard error."
+                    ),
                 )
             )
             observations.append(
@@ -627,16 +645,19 @@ def analyse_thermal_rates(
         ]
         if present and any(value != present[0] for value in present[1:]):
             raise AnalysisError(
-                f"Thermal histories have different {key}; rate fits need comparable conditions."
+                f"Thermal histories have different {key}; rate fits need comparable "
+                "conditions."
             )
         if len(present) != len(observations):
             notes.append(
-                f"Some thermal histories lack recorded {key}; comparability is not fully verified."
+                f"Some thermal histories lack recorded {key}; comparability is not "
+                "fully verified."
             )
         elif present:
             common[key] = present[0]
     notes.extend(
-        f"Recorded {key} is unavailable for all histories; comparability is not fully verified."
+        f"Recorded {key} is unavailable for all histories; comparability is not fully "
+        "verified."
         for key in ("pressure_bar", "preparation_state_sha256", "system_sha256")
         if key not in common
     )

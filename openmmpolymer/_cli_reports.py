@@ -116,7 +116,8 @@ def _tg_run_lines(result: Any) -> Iterator[str]:
 def _tg_rate_lines(rates: Iterable[float], transitions: Iterable[Any]) -> Iterator[str]:
     """One line per cooling rate of a rate series, as it finishes."""
     for rate, fit in zip(rates, transitions, strict=True):
-        yield f"tg: {fit.temperature_k:.0f} K at {rate:g} K/ns{_unresolved(fit.resolved)}"
+        caveat = _unresolved(fit.resolved)
+        yield f"tg: {fit.temperature_k:.0f} K at {rate:g} K/ns{caveat}"
 
 
 def _transition_line(label: str, fit: Any) -> str:
