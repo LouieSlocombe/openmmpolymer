@@ -1037,7 +1037,7 @@ def plot_relaxation(
             label=(
                 f"Prony: {prony.n_active} terms, G_inf = "
                 f"{prony.equilibrium_mpa:.3g} MPa"
-                f"{'' if prony.plateau_reached else ' (still decaying)'}"
+                f"{' (still decaying)' if prony.still_decaying else ''}"
             ),
         )
     if math.isfinite(curve.noise_floor_mpa) and curve.noise_floor_mpa > 0.0:

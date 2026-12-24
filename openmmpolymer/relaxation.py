@@ -335,7 +335,7 @@ class PronyFit:
             which decades the data constrain.
         equilibrium_mpa: ``G_inf``. Zero for a liquid, which is the right
             answer rather than a failure; zero is also what a run too short to
-            see its own plateau reports, which *plateau_reached* separates.
+            see its own plateau reports, which *still_decaying* separates.
         unrelaxed_mpa: ``G_inf + sum G_i``, the fit at zero time. An
             extrapolation off the end of the grid and not a measurement: a
             one-per-decade grid cannot follow the curvature a real decay has
@@ -350,7 +350,8 @@ class PronyFit:
         plateau_reached: Whether the run outlasted its own relaxation. False
             when the slowest term carries more than :data:`MAX_EDGE_WEIGHT`,
             which means the decay was still going when the data stopped and
-            ``G_inf`` is a plateau nobody saw.
+            ``G_inf`` is a plateau nobody saw - and when no term carries any,
+            which leaves nothing to tell it by.
         temperature_k: Carried through from the curve.
         step_strain: Likewise.
         resolved: Enough points over enough decades, some weight somewhere,
@@ -371,6 +372,15 @@ class PronyFit:
     temperature_k: float
     step_strain: float
     resolved: bool
+
+    @property
+    def still_decaying(self) -> bool:
+        """Whether the weight sits on the slowest term, as a decay cut short has it.
+
+        Not the same as no plateau: a spectrum with no weight at all reached
+        none either, and it says nothing about what the decay was doing.
+        """
+        return self.n_active > 0 and not self.plateau_reached
 
 
 # --------------------------------------------------------------------------

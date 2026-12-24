@@ -35,7 +35,13 @@ from openmmpolymer.elasticity import (
 )
 from openmmpolymer.trajectory import AnalysisError
 
-from .helpers import write_bulk, write_deformation, write_load, write_shear
+from .helpers import (
+    edited_json,
+    write_bulk,
+    write_deformation,
+    write_load,
+    write_shear,
+)
 
 E_PLANTED = 2000.0
 NU_PLANTED = 0.35
@@ -71,6 +77,25 @@ def test_the_strain_rate_is_read_back_from_the_holds(tmp_path: Path) -> None:
     curve = stress_strain(tmp_path)
     assert curve.strain_rate_per_ns == pytest.approx(curve.strain[-1] / 500.0 * 1000.0)
     assert youngs_modulus(curve).strain_rate_per_ns == curve.strain_rate_per_ns
+
+
+@pytest.mark.parametrize("increment", [0.002, -0.002])
+def test_replicas_read_together_keep_the_rate_each_was_strained_at(
+    tmp_path: Path, increment: float
+) -> None:
+    """Three ladders take three times as long and add three times the strain;
+    dividing one ladder's strain by all the time reported a third of the rate."""
+    write_deformation(tmp_path, n_steps=10, increment=increment, relax_ps=50.0)
+    one = stress_strain(tmp_path).strain_rate_per_ns
+    with edited_json(tmp_path / "manifest.json") as record:
+        for replica in (1, 2):
+            record["stages"][f"06_deform_r{replica}_00"] = record["stages"][
+                "06_deform_r0_00"
+            ]
+    pooled = stress_strain(tmp_path)
+    assert pooled.n_points == 30
+    assert one is not None
+    assert pooled.strain_rate_per_ns == pytest.approx(one)
 
 
 def test_a_bulk_ladder_gives_back_its_modulus_and_no_hysteresis(
@@ -362,6 +387,13 @@ def test_chunks_of_one_ladder_read_back_as_one_curve(tmp_path: Path) -> None:
 
     assert deform_stages(tmp_path) == ("06_deform_r0_00", "06_deform_r0_01")
     assert stress_strain(tmp_path).n_points == 10
+
+
+def test_a_stage_that_applied_no_stress_is_not_a_load_curve(tmp_path: Path) -> None:
+    """Refused as every other reader refuses the wrong stage, not a KeyError."""
+    write_deformation(tmp_path)
+    with pytest.raises(AnalysisError, match="recorded no applied stresses"):
+        load_curve(tmp_path, "06_deform_r0_00")
 
 
 def test_a_directory_with_nothing_in_it_says_so(tmp_path: Path) -> None:

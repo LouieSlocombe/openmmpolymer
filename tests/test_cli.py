@@ -1177,7 +1177,7 @@ PRINTED: dict[str, tuple[Any, list[str]]] = {
             resolved=True,
             kww=None,
             prony=_fake(
-                equilibrium_mpa=1.234, n_active=3, n_terms=8, plateau_reached=False
+                equilibrium_mpa=1.234, n_active=3, n_terms=8, still_decaying=True
             ),
             linearity=_fake(strains=(0.01, 0.03), gap=0.052, linear=True),
         ),

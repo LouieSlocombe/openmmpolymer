@@ -52,6 +52,7 @@ from ._fitting import NEGLIGIBLE, PS_PER_NS
 from ._validation import (
     require_axis,
     require_choice,
+    require_finite,
     require_integer,
     require_nonnegative,
     require_plane,
@@ -188,7 +189,11 @@ class RelaxationSpec:
     max_total_ns: float | None = None
 
     def __post_init__(self) -> None:
-        """Reject a spec that cannot describe a relaxation, at the call site."""
+        """Reject a spec that cannot describe a relaxation, at the call site.
+
+        A strain nothing can apply would otherwise be found only once the
+        equilibration in front of it had run.
+        """
         require_positive_fields(
             self,
             (
@@ -204,6 +209,7 @@ class RelaxationSpec:
             optional=("max_total_ns",),
         )
         require_positive(abs(self.step_strain), name="step_strain")
+        require_finite(self.poisson, name="poisson")
         require_integer(self.n_replicas, minimum=1, name="n_replicas")
         require_integer(self.bins_per_decade, minimum=1, name="bins_per_decade")
         require_choice(self.mode, RELAX_MODES, name="mode")
@@ -220,11 +226,25 @@ class RelaxationSpec:
                 raise ValueError(
                     "linearity_strains is empty; pass None to skip the pass."
                 )
+            for value in self.linearity_strains:
+                require_finite(value, name="linearity_strains")
             if any(abs(value) <= 0.0 for value in self.linearity_strains):
                 raise ValueError(
                     f"linearity_strains={self.linearity_strains} must all be "
                     "non-zero strains."
                 )
+        strains = (self.step_strain, *(self.linearity_strains or ()))
+        if len(set(strains)) != len(strains):
+            raise ValueError(
+                f"linearity_strains={self.linearity_strains} repeats a strain, or "
+                f"step_strain={self.step_strain}. Each costs a full set of "
+                "replicas, and only different strains can be compared."
+            )
+        if self.mode == "tensile" and min(strains) <= -1.0:
+            raise ValueError(
+                f"A tensile strain of {min(strains)} leaves no cell. It has to be "
+                "above -1."
+            )
 
 
 DEFAULT_SPEC = RelaxationSpec()
@@ -769,7 +789,7 @@ def analyse_relaxation(
                 "is it saying the same thing."
             )
         )
-    if not prony.plateau_reached:
+    if prony.still_decaying:
         notes.append(
             "The slowest term in the spectrum carries most of the weight, so "
             "the decay was still going when the run stopped. Whatever "

@@ -333,7 +333,7 @@ def _relaxation_lines(report: Any) -> list[str]:
         lines.append(
             f"Prony: G_inf = {prony.equilibrium_mpa:.4g} MPa over "
             f"{prony.n_active} of {prony.n_terms} terms"
-            f"{'' if prony.plateau_reached else ' - still decaying'}"
+            f"{' - still decaying' if prony.still_decaying else ''}"
         )
     linearity = report.linearity
     if linearity is not None:
