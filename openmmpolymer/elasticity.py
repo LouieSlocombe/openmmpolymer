@@ -30,7 +30,6 @@ lateral axes have not relaxed.
 
 from __future__ import annotations
 
-import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -52,8 +51,6 @@ from .trajectory import (
     stage_names,
     stages_holding,
 )
-
-log = logging.getLogger(__name__)
 
 #: Largest engineering strain included by the default linear elastic fit.
 DEFAULT_STRAIN_LIMIT = 0.015

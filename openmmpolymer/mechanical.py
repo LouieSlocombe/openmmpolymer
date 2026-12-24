@@ -57,7 +57,6 @@ from ._workflow import (
     run_measurement,
     sample_spread,
     scan_listing,
-    with_reference_box,
     write_report_files,
 )
 from .chain import DEFAULT_CHARACTERISTIC_RATIO
@@ -322,8 +321,9 @@ def deform_protocol(
         axis=spec.axis,
         samples_per_step=spec.samples_per_step,
         timestep_fs=timestep_fs,
+        reference_box_nm=reference_box_nm,
     )
-    return Protocol(PROTOCOL_NAME, with_reference_box(stages, reference_box_nm))
+    return Protocol(PROTOCOL_NAME, stages)
 
 
 def equilibration_protocol(
@@ -548,7 +548,7 @@ SCAN: MeasurementScan[ModulusReport] = MeasurementScan(
     analyse=lambda directory, spec: analyse_mechanics(
         directory, strain_limit=spec.elastic_strain_limit
     ),
-    log_result=lambda report, spec: _log_result(report),
+    log_result=_log_result,
 )
 
 

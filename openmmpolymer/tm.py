@@ -14,7 +14,6 @@ reads a prepared cell with its System, and :func:`run_tm_scan` heats it.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -768,22 +767,7 @@ def run_tm_scan(
             directory, RunManifest.load(directory), PROTOCOL_NAME, error=TmError
         )
 
-    def check_record(previous: dict[str, Any], manifest: RunManifest | None) -> None:
-        if path.is_file() and previous.get("request") is None:
-            raise TmError(
-                "Melting settings or starting inputs changed; use a new run directory."
-            )
-
-    check_scan_resume(
-        run,
-        path,
-        request,
-        PROTOCOL_NAME,
-        resume=resume,
-        error=TmError,
-        read_record=lambda: json.loads(path.read_text()) if path.is_file() else {},
-        precheck=check_record,
-    )
+    check_scan_resume(run, path, request, PROTOCOL_NAME, resume=resume, error=TmError)
     record_scan_request(
         path,
         {},

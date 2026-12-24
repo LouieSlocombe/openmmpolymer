@@ -67,7 +67,6 @@ from ._workflow import (
     run_measurement,
     sample_spread,
     scan_listing,
-    with_reference_box,
     write_report_files,
 )
 from .chain import DEFAULT_CHARACTERISTIC_RATIO
@@ -370,12 +369,18 @@ def relax_schedule(spec: RelaxationSpec) -> RelaxationSchedule:
 
 
 def _relax_stages(
-    stem: str, spec: RelaxationSpec, *, timestep_fs: float, strain: float
+    stem: str,
+    spec: RelaxationSpec,
+    *,
+    timestep_fs: float,
+    strain: float,
+    reference_box_nm: Sequence[float] | None,
 ) -> tuple[Stage, ...]:
     """Turn one relaxation into the stages that run it, split for resume.
 
-    Each chunk is told where it sits on the relaxation clock and whether the
-    strain is already applied, because neither survives in a state file. A
+    Each chunk is told where it sits on the relaxation clock, whether the
+    strain is already applied and what cell it is measured from, because none
+    of them survives in a state file. A
     resumed chunk that called its own start time zero would fold the slow end
     of the decay back on top of the fast end, and one that strained again
     would measure the response to six per cent while reporting three. Only
@@ -414,6 +419,8 @@ def _relax_stages(
             options["plane"] = tuple(spec.plane)
         else:
             options["axis"] = spec.axis
+        if reference_box_nm is not None:
+            options["reference_box_nm"] = list(reference_box_nm)
         stages.append(Stage(f"{stem}_{index:02d}", "relax", options))
         done += length
     return tuple(stages)
@@ -446,9 +453,13 @@ def relax_protocol(
     """
     applied = spec.step_strain if strain is None else float(strain)
     stages = _relax_stages(
-        f"{stem}_r{replica}", spec, timestep_fs=timestep_fs, strain=applied
+        f"{stem}_r{replica}",
+        spec,
+        timestep_fs=timestep_fs,
+        strain=applied,
+        reference_box_nm=reference_box_nm,
     )
-    return Protocol(PROTOCOL_NAME, with_reference_box(stages, reference_box_nm))
+    return Protocol(PROTOCOL_NAME, stages)
 
 
 def equilibration_protocol(
@@ -643,7 +654,7 @@ SCAN: MeasurementScan[RelaxationReport] = MeasurementScan(
     ),
     log_cost=_log_cost,
     analyse=lambda directory, spec: analyse_relaxation(directory),
-    log_result=lambda report, spec: _log_result(report),
+    log_result=_log_result,
 )
 
 

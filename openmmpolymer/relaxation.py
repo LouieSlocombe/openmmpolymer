@@ -61,7 +61,6 @@ negative weight is not a Prony series.
 
 from __future__ import annotations
 
-import logging
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -81,8 +80,6 @@ from .trajectory import (
     stage_names,
     stages_holding,
 )
-
-log = logging.getLogger(__name__)
 
 #: Fewest points a fit may rest on. A decay spanning three decades with twenty
 #: bins to the decade has sixty; anything near this floor is a run that barely

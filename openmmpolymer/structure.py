@@ -197,7 +197,7 @@ def select_stage(
     directory: Path,
     stage: str | None,
     *,
-    manifest: RunManifest | None = None,
+    manifest: RunManifest,
 ) -> tuple[StageFiles, str]:
     """Choose the stage to measure, and say how it was chosen.
 
@@ -205,8 +205,6 @@ def select_stage(
     questions; among trajectories the last one wins, because it is the most
     equilibrated cell in the directory.
     """
-    if manifest is None:
-        manifest = load_manifest(directory)
     readable = _structure_files(directory, manifest)
     if stage is not None:
         if stage not in readable:
@@ -317,7 +315,7 @@ def _is_index_list(value: object) -> bool:
 
 
 def resolve_backbone(
-    manifest: RunManifest | None,
+    manifest: RunManifest,
     ensemble: Ensemble,
     explicit: Sequence[int] | None,
     infer: bool,
@@ -339,10 +337,10 @@ def resolve_backbone(
             return None, None, None
         return tuple(int(index) for index in path), "argument", None
 
-    chains = manifest.chains if manifest is not None else None
+    chains = manifest.chains
     value = chains.get("backbone") if isinstance(chains, dict) else None
     if value is not None:
-        found = _recorded_backbone(value, n_atoms, "manifest.json", notes)
+        found = _recorded_backbone(value, n_atoms, notes)
         if found is not None:
             return found, "manifest", "manifest.json"
 
@@ -372,19 +370,19 @@ def resolve_backbone(
 
 
 def _recorded_backbone(
-    value: object, n_atoms: int, source: str, notes: list[str]
+    value: object, n_atoms: int, notes: list[str]
 ) -> tuple[int, ...] | None:
-    """Validate a backbone read from a file, turning a bad one into a note."""
+    """Validate the manifest's backbone, turning a bad one into a note."""
     if not _is_index_list(value):
         notes.append(
-            f"{source} records a backbone that is not a list of atom indices, "
+            "manifest.json records a backbone that is not a list of atom indices, "
             "so it was not used."
         )
         return None
     path = optional(
         lambda: backbone_indices(value, n_atoms),  # type: ignore[arg-type]
         notes,
-        f"The backbone recorded in {source} was not used",
+        "The backbone recorded in manifest.json was not used",
     )
     if path is None:
         return None

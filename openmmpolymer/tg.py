@@ -44,8 +44,8 @@ from ._files import ReportFiles, figure_stem, write_json
 from ._fitting import PS_PER_NS
 from ._validation import require_integer, require_positive
 from ._workflow import (
-    chain_options,
     check_scan_resume,
+    checked_chain_options,
     enforce_budget,
     optional,
     record_scan_request,
@@ -64,7 +64,6 @@ from .protocols import (
     RunManifest,
     RunSummary,
     Stage,
-    check_chain_options,
     relocated,
     run_protocol,
     standard_melt_equilibration,
@@ -1067,11 +1066,10 @@ def run_tg_scan(
             exceeds ``spec.max_total_ns``, or the directory records a scan run
             with different settings.
     """
-    check_chain_options(run, chain_backbone, atoms_per_chain)
-    directory = Path(run_dir)
-    chains = chain_options(
-        chain_backbone, atoms_per_chain, expected_characteristic_ratio
+    chains = checked_chain_options(
+        run, chain_backbone, atoms_per_chain, expected_characteristic_ratio
     )
+    directory = Path(run_dir)
     approach = _approach(
         run,
         directory,
@@ -1162,12 +1160,11 @@ def cooling_rate_series(
         ValueError: As :func:`run_tg_scan`, or a rate is not a positive
             number. Every rate is checked before anything runs.
     """
-    check_chain_options(run, chain_backbone, atoms_per_chain)
+    chains = checked_chain_options(
+        run, chain_backbone, atoms_per_chain, expected_characteristic_ratio
+    )
     holds = _fine_holds(rates_k_per_ns, spec)
     directory = Path(run_dir)
-    chains = chain_options(
-        chain_backbone, atoms_per_chain, expected_characteristic_ratio
-    )
     approach = _approach(
         run,
         directory,
@@ -1252,8 +1249,7 @@ def analyse_tg(
     """
     directory = Path(run_dir)
     notes: list[str] = []
-    stages: list[str] = []
-    curves: list[QuenchCurve] = []
+    read: list[tuple[str, QuenchCurve]] = []
     for index, candidate in enumerate([directory, *map(Path, extra_run_dirs)]):
         manifest = load_manifest(candidate)
         # A pre-cool only brings the melt to the top of the fine window, so it
@@ -1265,14 +1261,16 @@ def analyse_tg(
         ]
         for group in _group_passes(candidate, names, manifest=manifest):
             joined = ", ".join(group)
-            stages.append(joined if index == 0 else f"{candidate}:{joined}")
-            curves.append(quench_curve(candidate, group, manifest=manifest))
+            name = joined if index == 0 else f"{candidate}:{joined}"
+            read.append((name, quench_curve(candidate, group, manifest=manifest)))
 
-    # Paired as they are fitted, and a curve too short to fit drops out of
-    # both lists together. Zipping them back up afterwards would pair the
-    # wrong curve with the wrong fit the moment one in the middle failed.
+    # Paired as they are fitted, and named as they are paired, so a curve too
+    # short to fit drops out of every list together. Zipping them back up
+    # afterwards would pair the wrong curve with the wrong fit the moment one
+    # in the middle failed.
+    stages: list[str] = []
     pairs: list[tuple[QuenchCurve, GlassTransition]] = []
-    for curve in curves:
+    for name, curve in read:
         transition = optional(
             partial(
                 glass_transition, curve, min_points_per_branch=min_points_per_branch
@@ -1281,18 +1279,13 @@ def analyse_tg(
             curve.stage,
         )
         if transition is not None:
+            stages.append(name)
             pairs.append((curve, transition))
     if not pairs:
         raise AnalysisError(
             f"No quench in {directory} gave a curve long enough to fit. "
             f"{' '.join(notes)}"
         )
-    fitted = {id(curve) for curve, _ in pairs}
-    stages = [
-        name for name, curve in zip(stages, curves, strict=True) if id(curve) in fitted
-    ]
-    curves = [curve for curve, _ in pairs]
-    transitions = [transition for _, transition in pairs]
 
     # Widest step first, and within one step size the fastest first, so the
     # last entry is the finest and slowest scan there is - the best
@@ -1336,8 +1329,8 @@ def analyse_tg(
     return TgReport(
         run_dir=str(directory),
         stages=tuple(stages),
-        curves=tuple(curves),
-        transitions=tuple(transitions),
+        curves=tuple(curve for curve, _ in pairs),
+        transitions=tuple(transition for _, transition in pairs),
         coarse=coarse,
         fine=fine,
         log_linear=log_linear,

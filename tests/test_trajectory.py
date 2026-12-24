@@ -236,7 +236,7 @@ def test_the_topology_pdb_holds_the_lattice_the_run_started_from(
 ) -> None:
     """Written at stage start, so it is the untouched lattice - which makes the
     dimers exactly 0.6 nm apart and their radius of gyration exactly 0.3 nm."""
-    from openmmpolymer.trajectory import StageFiles, _open_stage
+    from openmmpolymer.trajectory import StageFiles, open_stage
 
     files = StageFiles(
         stage="02_nvt",
@@ -249,7 +249,7 @@ def test_the_topology_pdb_holds_the_lattice_the_run_started_from(
         n_molecules=32,
         atoms_per_chain=2,
     )
-    ensemble = _open_stage(files)
+    ensemble = open_stage(files)
     chains = ensemble.per_chain(next(ensemble.frames()).positions_nm)
     separations = np.linalg.norm(chains[:, 1] - chains[:, 0], axis=1)
     assert separations == pytest.approx(0.6, abs=1e-4)
@@ -627,7 +627,7 @@ def test_a_trajectory_of_a_different_system_is_refused(
     MDAnalysis catches this itself and names both atom counts; what matters
     here is that it reaches the caller as this package's own error type.
     """
-    from openmmpolymer.trajectory import StageFiles, _open_stage
+    from openmmpolymer.trajectory import StageFiles, open_stage
 
     del dimer_trajectory  # written for its 02_nvt.xtc in the working directory
     other = tmp_path / "other_topology.pdb"
@@ -651,7 +651,7 @@ def test_a_trajectory_of_a_different_system_is_refused(
         topology=str(other),
     )
     with pytest.raises(AnalysisError, match="could not be read"):
-        _open_stage(files)
+        open_stage(files)
 
 
 def test_an_atom_without_an_element_has_no_mass() -> None:

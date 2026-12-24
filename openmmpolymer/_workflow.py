@@ -283,23 +283,6 @@ def with_timestep(stages: Iterable[Stage], timestep_fs: float) -> tuple[Stage, .
     )
 
 
-def with_reference_box(
-    stages: Iterable[Stage], reference_box_nm: Sequence[float] | None
-) -> tuple[Stage, ...]:
-    """Tell every chunk of a strained branch the cell its strain is measured from.
-
-    A state file carries the cell but not its origin, so a resumed chunk would
-    otherwise open an already-strained cell and call that the unstrained one.
-    """
-    if reference_box_nm is None:
-        return tuple(stages)
-    origin = [float(value) for value in reference_box_nm]
-    return tuple(
-        Stage(stage.name, stage.kind, {**stage.options, "reference_box_nm": origin})
-        for stage in stages
-    )
-
-
 def scan_listing(name: str, protocols: Iterable[Protocol]) -> Protocol:
     """Every stage a branched scan runs, as one protocol to price or inspect.
 
@@ -574,11 +557,22 @@ def record_scan_request(
 
 
 def scan_request(
-    run: RunContext, spec: Any, settle: Protocol, **chains: Any
+    run: RunContext,
+    spec: Any,
+    settle: Protocol,
+    *,
+    drop: Iterable[str] = (),
+    strict: bool = False,
+    **chains: Any,
 ) -> dict[str, Any]:
-    """The measurement, preparation and starting inputs of a complete scan."""
+    """The measurement, preparation and starting inputs of a complete scan.
+
+    *drop* and *strict* are as for :func:`spec_request`.
+    """
     return spec_request(
         spec,
+        drop=drop,
+        strict=strict,
         equilibration=[asdict(stage) for stage in settle.stages],
         **run_fingerprint(run),
         **chains,
@@ -626,7 +620,7 @@ class MeasurementScan[R]:
     branches: Callable[[Any, float, Sequence[float] | None], list[Protocol]]
     log_cost: Callable[[Any, Protocol, Protocol, float], None]
     analyse: Callable[[Path, Any], R]
-    log_result: Callable[[R, Any], None]
+    log_result: Callable[[R], None]
 
 
 def run_measurement[R](
@@ -682,7 +676,7 @@ def run_measurement[R](
         **chains,
     )
     report = scan.analyse(directory, spec)
-    scan.log_result(report, spec)
+    scan.log_result(report)
     return report
 
 

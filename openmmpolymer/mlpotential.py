@@ -60,6 +60,7 @@ from openmm import unit
 from ._files import file_sha256
 from ._validation import require_choice
 from .mdsystem import require_no_ensemble_controls
+from .packing import ANGSTROM_PER_NM
 
 if TYPE_CHECKING:
     from .simulate import RunContext
@@ -72,9 +73,6 @@ TURBOMACE_PRECISIONS = ("fp32", "fp64")
 
 #: kJ/mol in one eV: the elementary charge times Avogadro's number, over 1000.
 KJ_PER_MOL_PER_EV = 96.48533212331002
-
-#: Angstrom in one nanometre.
-ANGSTROM_PER_NM = 10.0
 
 #: The Verlet skin, in Angstrom, past the model cutoff that the neighbour list
 #: is built to. TurboMACE reuses a list only while no pair can have entered the
