@@ -235,11 +235,16 @@ def _stages_ps(protocol: Protocol, arguments: argparse.Namespace) -> float:
     return protocol.total_duration_ps
 
 
-def _listed(
-    listing: Callable[[Any], Protocol],
+def _heated_ps(spec: TmSpec, arguments: argparse.Namespace) -> float:
+    """The library's listing of every stage a heating scan runs."""
+    return melting_scan(spec).total_duration_ps
+
+
+def _settled(
+    listing: Callable[..., Protocol],
 ) -> Callable[[Any, argparse.Namespace], float]:
-    """Price a scan by the library's listing of every stage it runs."""
-    return lambda spec, arguments: listing(spec).total_duration_ps
+    """Price a scan by its library listing, its melt settled as the flags ask."""
+    return lambda spec, arguments: listing(spec, **_settle(arguments)).total_duration_ps
 
 
 def _tg_ps(spec: TgSpec, arguments: argparse.Namespace) -> float:
@@ -394,6 +399,10 @@ class ProtocolEntry:
         """The settings the flags ask for, checked as they are made."""
         return self.spec(**_keywords(arguments, self.fields))
 
+    def equilibration(self, arguments: argparse.Namespace) -> dict[str, Any]:
+        """The keywords a scan settles its melt with, if it settles one."""
+        return _settle(arguments) if self.settles else {}
+
 
 #: Where a melt settles, for the protocols that settle one as their own work.
 _SETTLED = {
@@ -509,7 +518,7 @@ PROTOCOLS = {
             "max_total_ns": "max_total_ns",
         },
         _HEATING,
-        _listed(melting_scan),
+        _heated_ps,
         _run_tm,
         rate_property="melting_temperature",
     ),
@@ -528,7 +537,7 @@ PROTOCOLS = {
             "skip": "skip",
         },
         _COOLING,
-        _listed(mechanical_scan),
+        _settled(mechanical_scan),
         _run_modulus,
         rate_property="youngs_modulus",
         settles=True,
@@ -537,7 +546,7 @@ PROTOCOLS = {
         BreakingSpec,
         _tensile("breaking", **_FAILURE),
         _ROOM,
-        _listed(tensile_scan),
+        _settled(tensile_scan),
         _run_breaking,
         rate_property="breaking_strength",
         settles=True,
@@ -546,7 +555,7 @@ PROTOCOLS = {
         ElongationSpec,
         _tensile("elongation", **_FAILURE),
         _ROOM,
-        _listed(tensile_scan),
+        _settled(tensile_scan),
         _run_elongation,
         rate_property="elongation_at_break",
         settles=True,
@@ -560,7 +569,7 @@ PROTOCOLS = {
             yield_fit_max_strain="fit_max_strain",
         ),
         _ROOM,
-        _listed(tensile_scan),
+        _settled(tensile_scan),
         _run_yield,
         rate_property="yield_strength",
         settles=True,
@@ -580,7 +589,7 @@ PROTOCOLS = {
             "linearity_strains": "linearity_strains",
         },
         _COOLING,
-        _listed(relaxation_scan),
+        _settled(relaxation_scan),
         _run_relaxation,
         settles=True,
     ),
@@ -766,7 +775,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--temperature",
         type=float,
         help="target temperature in kelvin (default: 298.15 for breaking, "
-        "elongation and yield, 450 for other protocols)",
+        "elongation and yield, 450 for other protocols); tg and tm follow "
+        "their temperature ladder instead",
     )
     _flag(
         parser, "--melt-temperature", 600.0, "temperature the chains are mobilised at"
@@ -804,11 +814,16 @@ def build_parser() -> argparse.ArgumentParser:
     _flag(parser, "--protocol", "equilibrate", "what to run", choices=sorted(PROTOCOLS))
     quench = parser.add_argument_group(
         "temperature ladder",
-        "cooling for melt-quench/tg, heating from a crystal for tm",
+        "cooling for melt-quench/tg, heating from a crystal for tm; tg always "
+        "cools from --melt-temperature",
     )
     # Their defaults depend on the protocol, so are filled in after parsing.
     for flag, text in (
-        ("--t-start", "starting temperature (default: melt temperature; tm: 250 K)"),
+        (
+            "--t-start",
+            "starting temperature for melt-quench and tm (default: melt "
+            "temperature; tm: 250 K)",
+        ),
         ("--t-end", "ending temperature (default: 200 K; tm: 650 K)"),
         ("--step-k", "temperature change per step (default: 20 K; tm: 10 K)"),
         ("--hold-ps", "time held at each temperature (default: 200 ps; tm: 1000 ps)"),
@@ -1253,7 +1268,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write the record but no figures",
     )
-    _flag(analysis, "--figure-format", "png", "what to save figures as")
+    _flag(
+        analysis,
+        "--figure-format",
+        "png",
+        "what to save figures as",
+        type=_figure_format,
+    )
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="log what each step is doing"
     )
@@ -1333,6 +1354,20 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _figure_format(text: str) -> str:
+    """A format matplotlib can save, refused here rather than after the dynamics."""
+    if text != "png":  # the default needs no import to check
+        from matplotlib.backend_bases import FigureCanvasBase
+
+        supported = FigureCanvasBase.get_supported_filetypes()
+        if text.lower() not in supported:
+            raise argparse.ArgumentTypeError(
+                f"{text!r} is not a figure format; choose from "
+                f"{', '.join(sorted(supported))}."
+            )
+    return text
+
+
 # --------------------------------------------------------------------------
 # Rate scans
 # --------------------------------------------------------------------------
@@ -1408,7 +1443,8 @@ def _property_rate_request(arguments: argparse.Namespace) -> _RateRequest:
     )
     if property_name is None:
         raise ValueError(
-            "Choose --rate-property for rate analysis, or a measurement --protocol for a scan."
+            "Choose --rate-property for rate analysis, or a measurement "
+            "--protocol for a scan."
         )
     unit = RATE_PROPERTIES[property_name].rate_unit
     if arguments.target_strain_rate is not None and unit != "strain/ns":
@@ -1436,7 +1472,8 @@ def _property_rate_request(arguments: argparse.Namespace) -> _RateRequest:
     protocol = _rate_protocol(property_name)
     if arguments.protocol != protocol or holds is None:
         raise ValueError(
-            f"{property_name} scans require --protocol {protocol} and --rate-hold-times."
+            f"{property_name} scans require --protocol {protocol} and "
+            "--rate-hold-times."
         )
     return _RateRequest(property_name, target, holds)
 
@@ -1517,7 +1554,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     saved,
                     _rate_lines,
                     write_rate_report,
-                    arguments.output_dir,
+                    # A scan root's report belongs beside the scan, where the
+                    # scan itself wrote it, not in its first rate's directory.
+                    arguments.output_dir
+                    or Path(arguments.analyse[0]).resolve() / "analysis",
                 )
                 return 0
     if arguments.analyse:
@@ -1565,6 +1605,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 target_rate=rates.target_rate,
                 n_replicas=arguments.thermal_rate_replicas,
                 max_extrapolation_decades=arguments.max_rate_extrapolation_decades,
+                **entry.equilibration(arguments),
             ).total_ns
             cost = (
                 f"{rates.property_name} rate scan: {total_ns:.3g} ns total "
@@ -1726,9 +1767,7 @@ def _prepare_cell(
         options = chain_options(
             built.backbone, built.n_atoms, chain.characteristic_ratio
         )
-    if entry.settles:
-        options.update(_settle(arguments))
-    return run, options
+    return run, {**options, **entry.equilibration(arguments)}
 
 
 def _check_blend_flags(
@@ -1847,6 +1886,20 @@ def _record_build_request(
     record_build_request(output, request)
 
 
+def _cell_options(arguments: argparse.Namespace) -> dict[str, Any]:
+    """The flags a melt and a blend are built with alike."""
+    return {
+        "target_density_g_cm3": arguments.target_density,
+        "n_conformers": arguments.conformers,
+        "charge_method": arguments.charge_method,
+        "backend": arguments.backend,
+        "pack_density_g_cm3": arguments.pack_density,
+        "platform": arguments.platform,
+        "potential": _potential(arguments),
+        "progress": print,
+    }
+
+
 def _build_blend(
     parser: argparse.ArgumentParser,
     arguments: argparse.Namespace,
@@ -1863,17 +1916,7 @@ def _build_blend(
     try:
         _record_build_request(output, arguments, blend=record)
         _, run = build_blend(
-            components,
-            output,
-            target_density_g_cm3=arguments.target_density,
-            n_conformers=arguments.conformers,
-            charge_method=arguments.charge_method,
-            backend=arguments.backend,
-            pack_density_g_cm3=arguments.pack_density,
-            platform=arguments.platform,
-            seed=arguments.seed,
-            potential=_potential(arguments),
-            progress=print,
+            components, output, seed=arguments.seed, **_cell_options(arguments)
         )
     except ProtocolError as error:
         parser.error(str(error))
@@ -1898,19 +1941,7 @@ def _build(
             conformers=min(arguments.conformers or arguments.chains, arguments.chains),
             characteristic_ratio=chain.characteristic_ratio,
         )
-        return build_melt(
-            chain,
-            arguments.chains,
-            output,
-            target_density_g_cm3=arguments.target_density,
-            n_conformers=arguments.conformers,
-            charge_method=arguments.charge_method,
-            backend=arguments.backend,
-            pack_density_g_cm3=arguments.pack_density,
-            platform=arguments.platform,
-            potential=_potential(arguments),
-            progress=print,
-        )
+        return build_melt(chain, arguments.chains, output, **_cell_options(arguments))
     except ProtocolError as error:
         parser.error(str(error))
 
@@ -2017,9 +2048,9 @@ def _analyse(arguments: argparse.Namespace) -> int:
         print(f"note: {skipped}")
     if not (quenched or heated or tensile or deformed or relaxed or structured):
         print(
-            f"nothing in {first} was a quench, a heating scan, a deformation or a relaxation, "
-            "and no stage left coordinates to measure, so there is nothing to "
-            "report"
+            f"nothing in {first} was a quench, a heating scan, a deformation or "
+            "a relaxation, and no stage left coordinates to measure, so there "
+            "is nothing to report"
         )
         return 1
 
@@ -2036,7 +2067,10 @@ def _analyse(arguments: argparse.Namespace) -> int:
     for analyse, lines, write in tensile:
         emit(analyse(first), lines, write)
     if deformed:
-        emit(analyse_mechanics(first), _modulus_lines, write_mechanical_report)
+        mechanics = analyse_mechanics(
+            first, strain_limit=arguments.elastic_strain_limit
+        )
+        emit(mechanics, _modulus_lines, write_mechanical_report)
     if relaxed:
         emit(analyse_relaxation(first), _relaxation_lines, write_relaxation_report)
     if structured:

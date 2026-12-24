@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from openmmpolymer import __main__ as cli
+from openmmpolymer.elastic_rates import YOUNGS_WORKFLOW_NAME
 from openmmpolymer.property_rates import (
     RATE_PROPERTIES,
     default_rate_spec,
@@ -167,6 +168,16 @@ def test_saved_youngs_rates_report_through_the_common_writer(
     assert record["power_law"]["target_rate"] == 0.0001
     assert isinstance(record["log_linear"]["rates"], list)
     assert list(output.glob("*.png")) == []
+
+
+def test_a_reanalysed_scan_root_reports_where_the_scan_did(tmp_path: Path) -> None:
+    """Not inside its first rate, leaving the scan's own report stale."""
+    names = [Path(directory).name for directory in _modulus_runs(tmp_path)]
+    (tmp_path / YOUNGS_WORKFLOW_NAME).write_text(json.dumps({"run_dirs": names}))
+    argv = ["--analyse", str(tmp_path), "--target-strain-rate", "0.0001"]
+    assert cli.main([*argv, "--no-figures"]) == 0
+    assert (tmp_path / "analysis/youngs_modulus_rates.json").is_file()
+    assert not (tmp_path / names[0] / "analysis").exists()
 
 
 def test_distant_extrapolation_is_printed_and_saved_as_unresolved(

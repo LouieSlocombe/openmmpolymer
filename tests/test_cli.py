@@ -1276,6 +1276,14 @@ def test_saved_analysis_detects_mechanics_and_any_accompanying_quench(
         assert (directory / "analysis/tg.json").is_file()
 
 
+def test_saved_mechanics_are_refitted_over_the_strain_the_flag_asks_for() -> None:
+    write_deformation(Path("run"))
+    argv = ["--analyse", "run", "--no-figures", "--elastic-strain-limit", "0.004"]
+    assert main(argv) == 0
+    record = json.loads(Path("run/analysis/mechanics.json").read_text())
+    assert record["youngs"]["strain_limit"] == 0.004
+
+
 @pytest.mark.parametrize("kind", ["empty", "unmeasured", "structure_skipped"])
 def test_a_directory_with_nothing_to_report_says_so(
     kind: str, capsys: pytest.CaptureFixture[str]
