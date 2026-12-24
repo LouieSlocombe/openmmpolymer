@@ -32,6 +32,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ._seeds import DEFAULT_SEED
+from ._state import positions_nm
 from ._validation import require_integer, require_positive
 
 log = logging.getLogger(__name__)
@@ -461,14 +462,8 @@ def read_packed_pdb(packed_pdb: str | Path) -> tuple[Any, npt.NDArray[np.float64
         The parsed topology - bondless, since packmol writes no CONECT
         records - and an ``(n_atoms, 3)`` array of positions in nanometres.
     """
-    from openmm import unit
-
     pdb = read_pdb(packed_pdb)
-    positions = np.asarray(
-        pdb.getPositions(asNumpy=True).value_in_unit(unit.nanometer),
-        dtype=np.float64,
-    )
-    return pdb.topology, positions
+    return pdb.topology, positions_nm(pdb)
 
 
 def blend_species(topology: Any, n_molecules: int) -> list[dict[str, Any]] | None:
@@ -659,30 +654,19 @@ def _find_rings(
     """Return the rings in *topology* up to :data:`_MAX_RING_SIZE` atoms.
 
     Every chain of one polymer is a copy of the same molecule, so the rings
-    are found once on the first residue of each name and shifted onto the
-    rest. That keeps a blend honest, whose polymers can have the same number
-    of atoms and different rings. Falling back to a per-residue search when the
-    residues differ in size keeps this honest for a cell mixing chains of
-    different sizes; residues of one name and size are taken to be copies of
-    one chain, atom for atom.
+    are found once on the first residue of each name and size and shifted onto
+    the rest. Residues alike in both are taken to be copies of one chain, atom
+    for atom; the name alone would not tell chains of different lengths apart,
+    nor the size alone two polymers of a blend.
     """
-    residues = [
-        (residue.name, [atom.index for atom in residue.atoms()])
-        for residue in topology.residues()
-    ]
-    if len({len(indices) for _, indices in residues}) != 1:
-        return [
-            ring
-            for _, indices in residues
-            for ring in _rings_within(neighbours, indices)
-        ]
-
-    templates: dict[str, tuple[int, list[tuple[int, ...]]]] = {}
+    templates: dict[tuple[str, int], tuple[int, list[tuple[int, ...]]]] = {}
     rings: list[tuple[int, ...]] = []
-    for name, indices in residues:
-        if name not in templates:
-            templates[name] = (indices[0], _rings_within(neighbours, indices))
-        first, base = templates[name]
+    for residue in topology.residues():
+        indices = [atom.index for atom in residue.atoms()]
+        kind = (residue.name, len(indices))
+        if kind not in templates:
+            templates[kind] = (indices[0], _rings_within(neighbours, indices))
+        first, base = templates[kind]
         rings.extend(
             tuple(index - first + indices[0] for index in ring) for ring in base
         )

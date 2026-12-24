@@ -40,6 +40,7 @@ from .charges import DEFAULT_CHARGE_METHOD, assign_charges
 from .forcefield import (
     DEFAULT_BACKEND,
     DEFAULT_SMIRNOFF_FORCEFIELD,
+    PolymerForceField,
     build_polymer_forcefield,
     merge_polymer_forcefields,
 )
@@ -48,6 +49,7 @@ from .mlpotential import TurboMACESpec
 from .packing import (
     DEFAULT_PACKING_DENSITY,
     PACKMOL_TIMEOUT_S,
+    PackedComponent,
     box_edge_nm,
     check_packing,
     distribute_conformers,
@@ -460,6 +462,48 @@ def _verified_build[T](
     )
 
 
+def _packed_run(
+    components: Sequence[PackedComponent],
+    counts: Sequence[int],
+    molar_masses: Sequence[float],
+    forcefield: PolymerForceField,
+    system: SystemSpec,
+    build_dir: Path,
+    *,
+    pack_density_g_cm3: float,
+    packmol_timeout_s: float | None,
+    platform: str | None,
+    seed: int,
+    potential: TurboMACESpec | None,
+    progress: Callable[[str], object],
+    mix: str = "",
+) -> RunContext:
+    """Pack the chains into *build_dir*, check the cell and build its System."""
+    packed = pack_box(
+        components,
+        box_edge_nm(counts, molar_masses, pack_density_g_cm3),
+        build_dir / "packed.pdb",
+        seed=seed,
+        timeout_s=packmol_timeout_s,
+        workdir=build_dir,
+    )
+    box = assemble_box(components, packed.packed_pdb, packed.box_nm)
+    check_packing(box.topology, box.positions_nm)
+    progress(
+        f"packed: {box.n_molecules} chains{mix}, {box.topology.getNumAtoms()} atoms"
+    )
+    run = prepare_run(
+        prepare_box(box, forcefield),
+        forcefield,
+        system,
+        platform=platform,
+        seed=seed,
+        potential=potential,
+    )
+    _say_potential(potential, progress)
+    return run
+
+
 def _prepare(
     spec: ChainSpec,
     n_chains: int,
@@ -506,28 +550,20 @@ def _prepare(
     )
     progress(f"force field: {forcefield.forcefield_xml}")
 
-    components = distribute_conformers(chain.pdb_paths, n_chains)
-    packed = pack_box(
-        components,
-        box_edge_nm([n_chains], [chain.molar_mass_g_mol], pack_density_g_cm3),
-        build_dir / "packed.pdb",
-        seed=spec.seed,
-        timeout_s=packmol_timeout_s,
-        workdir=build_dir,
-    )
-    box = assemble_box(components, packed.packed_pdb, packed.box_nm)
-    check_packing(box.topology, box.positions_nm)
-    progress(f"packed: {box.n_molecules} chains, {box.topology.getNumAtoms()} atoms")
-
-    run = prepare_run(
-        prepare_box(box, forcefield),
+    run = _packed_run(
+        distribute_conformers(chain.pdb_paths, n_chains),
+        [n_chains],
+        [chain.molar_mass_g_mol],
         forcefield,
         system,
+        build_dir,
+        pack_density_g_cm3=pack_density_g_cm3,
+        packmol_timeout_s=packmol_timeout_s,
         platform=platform,
         seed=spec.seed,
         potential=potential,
+        progress=progress,
     )
-    _say_potential(potential, progress)
     return chain, run
 
 
@@ -599,28 +635,20 @@ def _prepare_blend(
             chain.pdb_paths, component.n_chains
         )
     ]
-    packed = pack_box(
-        packed_components,
-        box_edge_nm(counts, masses, pack_density_g_cm3),
-        build_dir / "packed.pdb",
-        seed=seed,
-        timeout_s=packmol_timeout_s,
-        workdir=build_dir,
-    )
-    box = assemble_box(packed_components, packed.packed_pdb, packed.box_nm)
-    check_packing(box.topology, box.positions_nm)
     mix = ", ".join(f"{n} {name}" for n, name in zip(counts, names, strict=True))
-    progress(
-        f"packed: {box.n_molecules} chains ({mix}), {box.topology.getNumAtoms()} atoms"
-    )
-
-    run = prepare_run(
-        prepare_box(box, forcefield),
+    run = _packed_run(
+        packed_components,
+        counts,
+        masses,
         forcefield,
         system,
+        build_dir,
+        pack_density_g_cm3=pack_density_g_cm3,
+        packmol_timeout_s=packmol_timeout_s,
         platform=platform,
         seed=seed,
         potential=potential,
+        progress=progress,
+        mix=f" ({mix})",
     )
-    _say_potential(potential, progress)
     return tuple(chains), run
