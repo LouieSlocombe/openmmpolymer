@@ -200,7 +200,8 @@ def _find_packmol() -> str:
     if override:
         resolved = shutil.which(override) or override
         if Path(resolved).is_file():
-            return resolved
+            # Absolute, because packmol is run from the directory it packs in.
+            return str(Path(resolved).absolute())
         raise PackmolError(f"{PACKMOL_ENV_VAR}={override!r} is not an executable file.")
 
     found = shutil.which("packmol")
@@ -211,7 +212,36 @@ def _find_packmol() -> str:
             "conda install -c conda-forge packmol. Or point at a build with "
             f"the {PACKMOL_ENV_VAR} environment variable."
         )
-    return found
+    return str(Path(found).absolute())
+
+
+def require_packable_seed(seed: int) -> int:
+    """Return *seed*, refusing one packmol would not pack reproducibly with.
+
+    Raises:
+        TypeError: *seed* is not an integer.
+        ValueError: packmol takes -1 as "use the clock", so the same inputs
+            would never pack the same cell twice, and reads nothing past a
+            32-bit integer.
+    """
+    require_integer(seed, name="seed", minimum=-(2**31))
+    if seed == -1 or seed >= 2**31:
+        raise ValueError(
+            f"seed={seed} cannot be packed with: packmol reads -1 as a request "
+            "for a random seed, and nothing above 2147483647."
+        )
+    return seed
+
+
+def _packmol_path(path: str | Path, directory: Path) -> str:
+    """*path* as packmol is given it, run from *directory*.
+
+    Relative, so the input file goes on working when its directory is moved,
+    as a verified build's is, and so a space further up the path never reaches
+    packmol, which ends an unquoted name at one.
+    """
+    relative = os.path.relpath(Path(path).resolve(), directory.resolve())
+    return f'"{relative}"' if any(char.isspace() for char in relative) else relative
 
 
 def _render_packmol_input(
@@ -287,7 +317,8 @@ def pack_box(
             packing region is held back from each face by half of it, the
             least that keeps molecules on opposite faces a full tolerance
             apart across the periodic boundary.
-        seed: packmol's random seed.
+        seed: packmol's random seed. Not -1, which packmol reads as a request
+            to choose one from the clock.
         timeout_s: Seconds to allow, or None for no limit.
         workdir: Where the input file and log are written. Defaults to the
             output's directory.
@@ -297,9 +328,11 @@ def pack_box(
 
     Raises:
         PackmolError: packmol is missing, failed, or did not converge.
-        ValueError: The tolerance or a box edge is not positive.
+        ValueError: The tolerance or a box edge is not positive, or packmol
+            cannot use the seed.
     """
     require_positive(tolerance_nm, name="tolerance_nm")
+    require_packable_seed(seed)
     edges = (box_nm, box_nm, box_nm) if isinstance(box_nm, int | float) else box_nm
     for edge in edges:
         require_positive(edge, name="box_nm")
@@ -312,11 +345,11 @@ def pack_box(
     binary = _find_packmol()
     text = _render_packmol_input(
         [
-            PackedComponent(str(Path(item.pdb_path).resolve()), item.count)
+            PackedComponent(_packmol_path(item.pdb_path, directory), item.count)
             for item in components
         ],
         tuple(edge * ANGSTROM_PER_NM for edge in edges),  # type: ignore[arg-type]
-        str(destination.resolve()),
+        _packmol_path(destination, directory),
         tolerance_angstrom=tolerance_nm * ANGSTROM_PER_NM,
         inset_angstrom=inset * ANGSTROM_PER_NM,
         seed=seed,
@@ -336,9 +369,9 @@ def pack_box(
 
     if "Success!" not in output:
         raise PackmolError(
-            f"packmol exited cleanly but did not report success. Its output is "
-            f"in {log_path}. The usual cause is a cell too small for the "
-            "molecules: pack at a lower density, or use fewer chains."
+            "packmol exited cleanly but did not report success. The usual cause "
+            "is a cell too small for the molecules: pack at a lower density, or "
+            f"use fewer chains. Its output, in {log_path}, ends:\n{output[-2000:]}"
         )
     if not destination.is_file():  # pragma: no cover - packmol said Success
         raise PackmolError(f"packmol reported success but wrote no {destination}.")
@@ -354,7 +387,10 @@ def pack_box(
 
 
 def _run_packmol(binary: str, input_path: Path, timeout_s: float | None) -> str:
-    """Run packmol on *input_path*, which it reads from stdin.
+    """Run packmol on *input_path*, from the directory that file is in.
+
+    It reads the input from stdin, and seeks on it, so that is the file itself
+    and not a pipe.
 
     Returns:
         packmol's combined output.
@@ -372,6 +408,7 @@ def _run_packmol(binary: str, input_path: Path, timeout_s: float | None) -> str:
                 text=True,
                 timeout=timeout_s,
                 check=False,
+                cwd=input_path.parent,
             )
         except subprocess.TimeoutExpired as error:
             raise PackmolError(

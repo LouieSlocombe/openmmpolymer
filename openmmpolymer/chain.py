@@ -1408,24 +1408,29 @@ def _atom_names(mol: Chem.Mol) -> list[str]:
 
     PDB atom names are four columns wide and ``PDBFile.writeModel`` truncates
     to four without complaint, so a naive ``C1000`` scheme silently produces
-    duplicates. Counting per element in base 36 fits 46655 carbons.
+    duplicates. Counting per element in base 36 fits 46655 carbons. The count
+    skips a name another element has taken: the 757th carbon would be ``CL1``,
+    and so would the first chlorine.
 
     Raises:
         ChainError: An element has more atoms than four columns can name.
     """
     counts: dict[str, int] = {}
-    names: list[str] = []
+    # A dict for its order: the names given so far, in atom order.
+    names: dict[str, None] = {}
     for atom in _atoms(mol):
         symbol = atom.GetSymbol().upper()
-        counts[symbol] = counts.get(symbol, 0) + 1
-        name = f"{symbol}{np.base_repr(counts[symbol], 36)}"
+        name = symbol
+        while name == symbol or name in names:
+            counts[symbol] = counts.get(symbol, 0) + 1
+            name = f"{symbol}{np.base_repr(counts[symbol], 36)}"
         if len(name) > 4:
             raise ChainError(
                 f"{counts[symbol]} {symbol} atoms cannot be given unique "
                 "four-character PDB names. Build a shorter chain."
             )
-        names.append(name)
-    return names
+        names[name] = None
+    return list(names)
 
 
 def _label_atoms(mol: Chem.Mol, residue_name: str) -> None:
@@ -1509,7 +1514,7 @@ def build_chain(
     require_integer(n_conformers, name="n_conformers")
     require_choice(embedder, EMBEDDERS, name="embedder")
     directory = Path(output_dir) if output_dir is not None else Path()
-    directory.mkdir(parents=True, exist_ok=True)
+    (directory / output_prefix).parent.mkdir(parents=True, exist_ok=True)
 
     units = spec.degree_of_polymerization
     choices = _tacticity_choices(spec, units)

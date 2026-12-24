@@ -15,6 +15,7 @@ import pytest
 from openmm import app, unit
 
 from openmmpolymer import mdsystem
+from openmmpolymer.chain import ChainSpec, build_chain
 from openmmpolymer.mdsystem import (
     PackedBox,
     SystemAssemblyError,
@@ -196,6 +197,39 @@ def test_replicate_topology_repeats_the_bonds_as_well_as_the_atoms(
     assert topology.getNumAtoms() == 10
     assert topology.getNumResidues() == 5
     assert sum(1 for _ in topology.bonds()) == 5
+
+
+def test_replicate_topology_copies_what_modeller_would(tmp_path: Path) -> None:
+    """Name for name and field for field: a run's identity is taken from it."""
+
+    def fields(topology: Any) -> tuple[list[Any], list[Any]]:
+        atoms = [
+            (
+                *(atom.index, atom.name, atom.element, atom.id, atom.formalCharge),
+                *(atom.residue.index, atom.residue.name, atom.residue.id),
+                *(atom.residue.insertionCode, atom.residue.chain.index),
+                atom.residue.chain.id,
+            )
+            for atom in topology.atoms()
+        ]
+        bonds = [
+            (bond[0].index, bond[1].index, bond.type, bond.order)
+            for bond in topology.bonds()
+        ]
+        return atoms, bonds
+
+    spec = ChainSpec("[*]CC([*])c1ccccc1", 2, residue_name="PS", seed=3)
+    built = build_chain(spec, n_conformers=2, output_dir=tmp_path)
+    dimer = build_dimer_pdb(tmp_path / "dimer.pdb")
+    counts = {built.pdb_paths[0]: 2, built.pdb_paths[1]: 1, dimer: 3}
+
+    modeller = app.Modeller(app.Topology(), [])
+    for path, count in counts.items():
+        source = app.PDBFile(path)
+        for _ in range(count):
+            modeller.add(source.topology, source.positions)
+    replicated = replicate_topology([PackedComponent(*item) for item in counts.items()])
+    assert fields(replicated) == fields(modeller.topology)
 
 
 def _packed_pdb(

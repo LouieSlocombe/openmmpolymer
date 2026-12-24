@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -585,6 +586,27 @@ def test_atom_names_are_unique_and_fit_four_columns() -> None:
     names = _atom_names(molecule)
     assert len(set(names)) == len(names) == molecule.GetNumAtoms()
     assert max(len(name) for name in names) <= 4
+
+
+def test_atom_names_stay_unique_when_two_elements_share_a_first_letter() -> None:
+    """The 757th carbon counts to ``CL1``, which the first chlorine is too."""
+    molecule = Chem.MolFromSmiles("CC(Cl)" * 400)
+    names = _atom_names(molecule)
+    assert len(set(names)) == molecule.GetNumAtoms()
+    assert max(len(name) for name in names) <= 4
+    symbols = [atom.GetSymbol().upper() for atom in molecule.GetAtoms()]
+    assert all(map(str.startswith, names, symbols))
+    # What a shorter chain was called is what it is still called.
+    short = Chem.MolFromSmiles("CC(Cl)" * 378)
+    assert names[: short.GetNumAtoms()] == _atom_names(short)
+
+
+def test_the_file_stem_may_carry_a_path(tmp_path: Path) -> None:
+    built = build_chain(
+        replace(PE12, degree_of_polymerization=2), "melts/pe", output_dir=tmp_path
+    )
+    assert built.pdb_paths == (str(tmp_path / "melts" / "pe_0.pdb"),)
+    assert Path(built.sdf_paths[0]).is_file()
 
 
 def test_the_trans_fraction_inverts_the_characteristic_ratio() -> None:

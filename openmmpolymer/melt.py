@@ -52,6 +52,7 @@ from .packing import (
     check_packing,
     distribute_conformers,
     pack_box,
+    require_packable_seed,
 )
 from .protocols import ProtocolError, _canonical, _run_identity, validate_run_inputs
 from .simulate import RunContext, prepare_run
@@ -106,7 +107,8 @@ def build_melt(
         spec: The chain. Its seed also seeds the packing and the run.
         n_chains: Chains in the cell.
         directory: The run directory. The build goes in its ``build``
-            subdirectory only after preparation and verification succeed.
+            subdirectory only after preparation and verification succeed. An
+            attempt that fails leaves nothing there, its log files included.
             A rebuild has to match the runs already started in it or in its
             ``equilibration`` subdirectory, where the rate
             scans keep their shared preparation.
@@ -135,11 +137,14 @@ def build_melt(
         verified assets in ``<directory>/build``.
 
     Raises:
+        ValueError: The chain's seed is one packmol cannot repeat, or a setting
+            is out of range.
         ProtocolError: A recorded asset changed or is missing, the directory
             holds a build with no record, or the build does not match the
             record or a run already started there. Nothing is overwritten.
     """
     require_integer(n_chains, name="n_chains")
+    require_packable_seed(spec.seed)
     conformers = n_chains if n_conformers is None else min(n_conformers, n_chains)
 
     def prepare(working: Path, working_cache: Path) -> tuple[ChainResult, RunContext]:
@@ -228,13 +233,14 @@ def build_blend(
 
     Raises:
         ValueError: Fewer than two components, a repeated residue name, a
-            chain count below one, or a backend other than smirnoff.
+            chain count below one, a backend other than smirnoff, or a seed
+            packmol cannot repeat.
         ProtocolError: As for :func:`build_melt`, including a directory that
             holds a melt rather than a blend.
     """
     components = tuple(components)
     check_blend(components, backend)
-    require_integer(seed, name="seed", minimum=0)
+    require_packable_seed(require_integer(seed, name="seed", minimum=0))
 
     def prepare(
         working: Path, working_cache: Path
