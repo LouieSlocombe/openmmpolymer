@@ -803,6 +803,14 @@ def branch_runs(directory: Path, branches: Sequence[str]) -> list[Path]:
     return [directory / "equilibration", *(directory / name for name in branches)]
 
 
+def recorded_run_dirs(workflow: Path, record: dict[str, Any]) -> list[str]:
+    """The rate directories the *record* read from *workflow* names, by name."""
+    names = record.get("run_dirs")
+    if not isinstance(names, list) or not names:
+        raise AnalysisError(f"{workflow} records no rate run directories.")
+    return names
+
+
 def resumable_record(
     run: RunContext,
     workflow: Path,
