@@ -45,6 +45,7 @@ from openmmpolymer.simulate import (
     quench_temperatures,
     run_heat,
 )
+from openmmpolymer.trajectory import stage_files
 
 from .helpers import argon_context, as_blend, snapshot_files
 
@@ -184,6 +185,14 @@ def test_stage_names_must_differ() -> None:
             name="clash",
             stages=(Stage("00", "minimise"), Stage("00", "minimise")),
         )
+
+
+def test_stage_names_must_differ_before_any_dot() -> None:
+    """A stage's files are named by its stem, so npt_0.5 and npt_0.7 would each
+    write npt_0.state.xml and overwrite the other's."""
+    stages = tuple(Stage(name, "nvt") for name in ("npt_0.5", "npt_0.7"))
+    with pytest.raises(ValueError, match="before any dot"):
+        Protocol("p", stages)
 
 
 def test_the_standard_protocol_runs_the_documented_order() -> None:
@@ -496,6 +505,81 @@ def test_a_failing_stage_leaves_the_manifest_behind(argon_run: Any) -> None:
     manifest = json.loads((Path("run") / MANIFEST_NAME).read_text())
     assert "00_minimise" in manifest["stages"]
     assert "01_quench" not in manifest["stages"]
+
+
+def test_a_failed_stage_can_be_corrected_and_run_again(argon_run: Any) -> None:
+    """The failure says to fix the cause and run again, and the cause is often
+    a setting. Only a stage with a result to protect holds its settings."""
+
+    def protocol(minimum_k: float) -> Protocol:
+        quench = {"t_start": 130.0, "t_end": minimum_k, "step_k": 10.0, "hold_ps": 0.1}
+        return Protocol(
+            "corrected",
+            (Stage("00_minimise", "minimise"), Stage("01_quench", "quench", quench)),
+        )
+
+    with pytest.raises(ProtocolError, match="01_quench"):
+        run_protocol(protocol(140.0), argon_run, "run")
+    fixed = run_protocol(protocol(120.0), argon_run, "run")
+    assert fixed.skipped == ("00_minimise",)
+    assert [result.name for result in fixed.results] == ["01_quench"]
+
+    # What is recorded is what ran, so it resumes and refuses a change to it.
+    assert run_protocol(protocol(120.0), argon_run, "run").results == ()
+    with pytest.raises(ProtocolError, match="settings or starting state changed"):
+        run_protocol(protocol(110.0), argon_run, "run")
+
+
+def test_a_stage_failure_is_reported_as_one_sentence(
+    argon_run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @wraps(STAGE_RUNNERS["nvt"])
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("The cell blew up.")
+
+    monkeypatch.setitem(STAGE_RUNNERS, "nvt", fail)
+    with pytest.raises(ProtocolError, match=r"failed: The cell blew up\. The manifest"):
+        run_protocol(QUICK, argon_run, "run")
+
+
+def test_a_run_is_read_from_its_own_directory_wherever_it_is_opened(
+    argon_run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manifest records paths as the run was given its directory. Two runs
+    each called "run" then record the same relative names, and reading one
+    from beside the other must not return the other's files."""
+    for name, temperature_k in (("a", 60.0), ("b", 200.0)):
+        (tmp_path / name).mkdir()
+        monkeypatch.chdir(tmp_path / name)
+        nvt = Stage("01_nvt", "nvt", {**QUICK.stages[1].options})
+        nvt.options["temperature_k"] = temperature_k
+        run_protocol(replace(QUICK, stages=(QUICK.stages[0], nvt)), argon_run, "run")
+
+    # Still beside b's run, whose files have the recorded names.
+    files = stage_files(tmp_path / "a/run")
+    for found in (files.csv, files.final_pdb, files.final_state, files.topology):
+        assert found is not None
+        assert Path(found).parent == tmp_path / "a/run"
+
+
+def test_a_moved_run_resumes_without_repeating_anything(argon_run: Any) -> None:
+    run_protocol(QUICK, argon_run, "run")
+    Path("run").rename("moved")
+    resumed = run_protocol(QUICK, argon_run, "moved")
+    assert resumed.results == ()
+    assert Path(resumed.final_state) == Path("moved/02_npt.state.xml")
+
+
+def test_waypoints_move_with_their_run(tmp_path: Path) -> None:
+    """A file that is no longer in the directory keeps the path it had."""
+    stage = {"final_state": "old/06.state.xml", "waypoints": ["old/06_0.xml", "gone"]}
+    RunManifest(protocol="p", seed=7, stages={"06": stage}).save(tmp_path)
+    for name in ("06.state.xml", "06_0.xml"):
+        (tmp_path / name).touch()
+    loaded = RunManifest.load(tmp_path)
+    assert loaded is not None
+    assert loaded.stages["06"]["final_state"] == str(tmp_path / "06.state.xml")
+    assert loaded.stages["06"]["waypoints"] == [str(tmp_path / "06_0.xml"), "gone"]
 
 
 def test_the_manifest_round_trips(tmp_path: Path) -> None:
@@ -947,6 +1031,17 @@ def test_a_blend_is_not_measured_as_copies_of_one_chain(argon_run: Any) -> None:
     protocol = Protocol("p", (Stage("00_minimise", "minimise"),))
     with pytest.raises(ProtocolError, match="This cell is a blend"):
         run_protocol(protocol, blend, "run", chain_backbone=(0,), atoms_per_chain=1)
+    assert not Path("run").exists()
+
+
+@pytest.mark.parametrize("given", [{"chain_backbone": (0,)}, {"atoms_per_chain": 1}])
+def test_half_the_chain_options_are_refused(
+    argon_run: Any, given: dict[str, Any]
+) -> None:
+    """Measuring needs both, and one alone was taken and quietly not used."""
+    protocol = Protocol("p", (Stage("00_minimise", "minimise"),))
+    with pytest.raises(ProtocolError, match="both chain_backbone and"):
+        run_protocol(protocol, argon_run, "run", **given)
     assert not Path("run").exists()
 
 

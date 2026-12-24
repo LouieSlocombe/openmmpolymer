@@ -65,6 +65,7 @@ from .protocols import (
     RunSummary,
     Stage,
     check_chain_options,
+    relocated,
     run_protocol,
     standard_melt_equilibration,
 )
@@ -760,7 +761,7 @@ def _approach(
         window = fine_window(transition_k, spec)
 
     restart, start_state, start_temperature_k, precool = _restart_from(
-        coarse, manifest, spec, window, record
+        directory, coarse, manifest, spec, window, record
     )
     # Missing waypoints can move the start beyond the initial allowance. Check
     # every rate together before any fine pass (or its pre-cool) spends time.
@@ -874,6 +875,7 @@ def _chosen_transition(
 
 
 def _restart_from(
+    directory: Path,
     coarse: Protocol,
     manifest: RunManifest,
     spec: TgSpec,
@@ -896,7 +898,7 @@ def _restart_from(
     if started and record.get("start_state"):
         return (
             str(record["restart"]),
-            str(record["start_state"]),
+            relocated(record["start_state"], directory),
             float(record["start_temperature_k"]),
             None,
         )
