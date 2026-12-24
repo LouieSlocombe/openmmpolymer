@@ -54,6 +54,7 @@ from .mdsystem import (
     check_timestep,
     make_barostat,
     max_timestep_fs,
+    require_no_ensemble_controls,
     select_platform,
 )
 from .mlpotential import TurboMACESpec, apply_turbomace
@@ -208,10 +209,15 @@ def prepare_run(
 
     Returns:
         The context every stage takes.
+
+    Raises:
+        ValueError: *system* carries a barostat or thermostat of its own,
+            which would act on top of the one each stage adds.
     """
     settings = spec or SystemSpec()
     if system is None:
         system = build_system(box, forcefield, settings)
+    require_no_ensemble_controls(system, ValueError, stages="simulation")
     if potential is not None:
         system = apply_turbomace(system, box.topology, potential)
     total_mass = sum(
@@ -266,12 +272,20 @@ class _Live:
         """Attach the stage's reporters, first saying so if no frame would land.
 
         A stage shorter than its frame interval writes a trajectory with no
-        frames in it, which nothing can read afterwards. Only an interval
-        given as ``TrajectoryOptions.interval_ps`` is checked; the default,
-        ten times the state-data interval, is not.
+        frames in it, which nothing can read afterwards. The interval is a
+        time because that is what a caller knows; the reporter needs a step
+        count, and only the stage knows the timestep it settled on.
         """
-        frames = _frame_interval(trajectory, self.timestep_fs)
-        if frames is not None and frames > total_steps:
+        options = (
+            TrajectoryOptions(trajectory) if isinstance(trajectory, str) else trajectory
+        )
+        report = self.steps(report_interval_ps)
+        frames = (
+            10 * report
+            if options.interval_ps is None
+            else self.steps(options.interval_ps)
+        )
+        if options.format != "none" and frames > total_steps:
             log.warning(
                 "%s: a frame every %d steps, but the stage is only %d steps long, so "
                 "the trajectory will have no frames in it. Lower interval_ps below "
@@ -285,8 +299,8 @@ class _Live:
             self.simulation,
             self.prefix,
             total_steps=total_steps,
-            report_interval=self.steps(report_interval_ps),
-            trajectory=trajectory,
+            report_interval=report,
+            trajectory=options,
             trajectory_interval=frames,
         )
 
@@ -421,6 +435,7 @@ def _open(
     prefix = Path(output_prefix)
     started = time.monotonic()
     system = mm.XmlSerializer.deserialize(run.system_xml)
+    topology = run.box.topology
     if state_in is not None:
         # PME sizes its grid from the System's default box when the Context is
         # built, and never again. system.xml carries the packed cell, so a
@@ -428,9 +443,12 @@ def _open(
         # on a grid sized for the packed cell: as accurate, but in a cell
         # packed at 0.05 g/cm3 and densified to ~1.1, 480^3 points where
         # 168^3 meet the same tolerance, and 8x slower per step.
-        system.setDefaultPeriodicBoxVectors(
-            *read_state(state_in).getPeriodicBoxVectors()
-        )
+        vectors = read_state(state_in).getPeriodicBoxVectors()
+        system.setDefaultPeriodicBoxVectors(*vectors)
+        # The trajectory's topology is written from this one, so it takes the
+        # stage's cell too. A copy: every stage of the run shares the packed one.
+        topology = copy(topology)
+        topology.setPeriodicBoxVectors(vectors)
     if barostat is not None:
         system.addForce(
             make_barostat(
@@ -450,9 +468,7 @@ def _open(
     )
     seed_random_stream(integrator, derive_seed(run.seed, "thermostat", prefix.name))
     platform, properties = select_platform(run.platform_name, run.precision)
-    simulation = app.Simulation(
-        run.box.topology, system, integrator, platform, properties
-    )
+    simulation = app.Simulation(topology, system, integrator, platform, properties)
     _initialise(
         run,
         simulation,
@@ -1008,20 +1024,6 @@ def _check_temperature(
 #: Timesteps are rounded down to a multiple of this, so a derated step is a
 #: round number rather than 1.4142 fs.
 _TIMESTEP_QUANTUM_FS = 0.25
-
-
-def _frame_interval(
-    trajectory: TrajectoryOptions | str, timestep_fs: float
-) -> int | None:
-    """Steps between trajectory frames, or None for the reporter's default.
-
-    ``TrajectoryOptions.interval_ps`` is a time because that is what a caller
-    knows; the reporter needs a step count, and only the stage knows the
-    timestep it settled on.
-    """
-    if isinstance(trajectory, str) or trajectory.interval_ps is None:
-        return None
-    return steps_for(trajectory.interval_ps, timestep_fs)
 
 
 def safe_timestep_fs(temperature_k: float, spec: SystemSpec) -> float:
@@ -1786,6 +1788,7 @@ def _relax_duration_ps(
     baseline_ps: float,
     ramp_ps: float,
     time_offset_ps: float,
+    total_ps: float | None,
     *,
     strain_applied: bool,
 ) -> float:
@@ -1802,6 +1805,15 @@ def _relax_duration_ps(
         ("time_offset_ps", time_offset_ps),
     ):
         require_nonnegative(value, name=name)
+    span = duration if total_ps is None else require_positive(total_ps, name="total_ps")
+    # Chunk lengths are summed to get an offset, so allow for the rounding.
+    if time_offset_ps + duration > span * (1.0 + 1.0e-6):
+        raise ValueError(
+            f"This relaxation runs from {time_offset_ps:g} to "
+            f"{time_offset_ps + duration:g} ps, past the {span:g} ps its time "
+            "bins span, and the readings beyond them would be dropped. Give "
+            "total_ps as the whole relaxation's length."
+        )
     if strain_applied:
         return duration
     return float(baseline_ps) + float(ramp_ps) + duration
@@ -2913,14 +2925,20 @@ def run_relax(
             what the cutoff allows.
         StressError: A shear step would tilt the box past what OpenMM's
             reduced form allows.
-        ValueError: The mode, the axes or one of the times is not usable.
+        ValueError: The mode, the axes or one of the times is not usable, or
+            the chunk runs past *total_ps*.
     """
     require_choice(mode, RELAX_MODES, name="mode")
     require_axis(axis)
     driven, gradient = require_plane(plane)
     # Validated by what prices it, so a budget and a run cannot disagree.
     _relax_duration_ps(
-        duration_ps, baseline_ps, ramp_ps, time_offset_ps, strain_applied=strain_applied
+        duration_ps,
+        baseline_ps,
+        ramp_ps,
+        time_offset_ps,
+        total_ps,
+        strain_applied=strain_applied,
     )
     require_positive(sample_every_ps, name="sample_every_ps")
     require_positive(late_sample_every_ps, name="late_sample_every_ps")
@@ -3219,6 +3237,7 @@ _STAGE_DURATIONS: dict[str, Callable[[dict[str, Any]], float]] = {
         options["baseline_ps"],
         options["ramp_ps"],
         options["time_offset_ps"],
+        options["total_ps"],
         strain_applied=options["strain_applied"],
     ),
 }
