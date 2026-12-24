@@ -468,8 +468,9 @@ def _metadata(
             preparation=request["equilibration"],
             system_sha256=request["system_sha256"],
             preparation_state_sha256=record.get("start_state_sha256"),
-            crystalline_supplied=request.get("crystalline_supplied"),
         )
+        if request["property_name"] == "melting_temperature":
+            conditions["crystalline_supplied"] = request.get("crystalline_supplied")
     else:
         for name in (TG_WORKFLOW_NAME, TM_WORKFLOW_NAME):
             path = directory / name

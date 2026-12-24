@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
-from ._fitting import TINY
+from ._fitting import TINY, finite_or_none
 from .conformation import (
     DECORRELATION_THRESHOLD,
     ConformationSeries,
@@ -95,7 +95,7 @@ def plot_melting(report: MeltingReport) -> Figure:
     curve = report.curve
     _measured(volume, curve.temperature_k, curve.specific_volume_cm3_g)
     _measured(enthalpy, curve.temperature_k, curve.enthalpy_kj_mol)
-    volume.set_ylabel("Specific volume (cm³/g)")
+    volume.set_ylabel("Specific volume (cm3/g)")
     enthalpy.set_ylabel("Enthalpy (kJ/mol of cells)")
     enthalpy.set_xlabel("Temperature (K)")
     if report.transition.bracket_k is not None:
@@ -620,20 +620,15 @@ def plot_moduli(report: ModulusReport) -> Figure:
     values: list[float] = []
     resolved: list[bool] = []
     errors: list[float] = []
-    for label, fit, spread in (
-        ("E", report.youngs, report.replica_spread_mpa),
-        ("K", report.bulk, None),
-        ("G", report.shear, None),
-    ):
+    for label, fit in (("E", report.youngs), ("K", report.bulk), ("G", report.shear)):
         if fit is None:
             continue
+        # The extension's replicas say more than its fit; the others ran once.
+        error = report.replica_spread_mpa if label == "E" else fit.standard_error_mpa
         labels.append(label)
         values.append(float(fit.modulus_mpa))
         resolved.append(bool(fit.resolved))
-        error = spread
-        if label == "K" and math.isfinite(fit.standard_error_mpa):
-            error = fit.standard_error_mpa
-        errors.append(0.0 if error is None else float(error))
+        errors.append(finite_or_none(error) or 0.0)
 
     positions = np.arange(len(labels), dtype=np.float64)
     axis.bar(

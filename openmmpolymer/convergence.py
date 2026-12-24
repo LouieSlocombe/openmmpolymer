@@ -63,6 +63,9 @@ DEFAULT_RELATIVE_TOLERANCE = 0.1
 #: stationary trace, sampled frames for a structural measurement.
 DEFAULT_MIN_SAMPLES = 20
 
+#: The share of each prefix of a stationary trace discarded from its start.
+DEFAULT_DISCARD_FRACTION = 0.1
+
 #: One MPa ps in Pa s, the unit a viscosity integrated from a relaxation
 #: modulus is quoted in.
 PA_S_PER_MPA_PS = 1.0e-6
@@ -340,7 +343,7 @@ def time_window_convergence(
     window_fractions: Sequence[float] = DEFAULT_WINDOW_FRACTIONS,
     relative_tolerance: float = DEFAULT_RELATIVE_TOLERANCE,
     min_effective_samples: float = float(DEFAULT_MIN_SAMPLES),
-    discard_fraction: float = 0.1,
+    discard_fraction: float = DEFAULT_DISCARD_FRACTION,
 ) -> WindowConvergence:
     """Compare expanding prefix means and three disjoint late-time blocks.
 
@@ -617,9 +620,7 @@ def relaxation_window_convergence(
         refusals: list[str] = []
         if not distinct:
             refusals.append(ENDPOINTS_REFUSAL)
-        if not (
-            distinct and all(validity[name][-3:]) and bool(np.all(np.isfinite(final)))
-        ):
+        if not (all(validity[name][-3:]) and np.all(np.isfinite(final))):
             refusals.append(
                 "At least one of the last three windows has an unresolved fit, "
                 "unobserved decay/plateau, or non-liquid tail."

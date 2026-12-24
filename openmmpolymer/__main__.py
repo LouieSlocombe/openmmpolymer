@@ -60,7 +60,12 @@ from ._seeds import DEFAULT_SEED
 from ._workflow import chain_options, enforce_budget
 from .chain import ChainResult, ChainSpec
 from .charges import CHARGE_METHODS, DEFAULT_CHARGE_METHOD
-from .convergence import DEFAULT_WINDOW_FRACTIONS
+from .convergence import (
+    DEFAULT_DISCARD_FRACTION,
+    DEFAULT_MIN_SAMPLES,
+    DEFAULT_RELATIVE_TOLERANCE,
+    DEFAULT_WINDOW_FRACTIONS,
+)
 from .convergence_report import analyse_convergence, write_convergence_report
 from .elasticity import DEFAULT_STRAIN_LIMIT, deform_stages, load_stages, shear_stages
 from .forcefield import BACKENDS, DEFAULT_BACKEND
@@ -1195,19 +1200,19 @@ def build_parser() -> argparse.ArgumentParser:
     _flag(
         convergence,
         "--convergence-tolerance",
-        0.1,
+        DEFAULT_RELATIVE_TOLERANCE,
         "maximum relative change to resolve window stability",
     )
     _flag(
         convergence,
         "--min-effective-samples",
-        20.0,
+        float(DEFAULT_MIN_SAMPLES),
         "minimum autocorrelation-adjusted count for scalar time traces",
     )
     _flag(
         convergence,
         "--convergence-discard-fraction",
-        0.1,
+        DEFAULT_DISCARD_FRACTION,
         "initial fraction discarded from stationary time traces",
     )
     analysis.add_argument(
