@@ -137,9 +137,17 @@ class Protocol:
     stages: tuple[Stage, ...]
 
     def __post_init__(self) -> None:
-        """Reject an empty protocol, or two stages that would share files."""
+        """Reject an empty protocol, or stages whose files could be confused."""
         if not self.stages:
             raise ValueError(f"Protocol {self.name!r} has no stages.")
+        # A run's files are found again by name in its own directory, so
+        # rep0/npt would be read back as npt.
+        for stage in self.stages:
+            if Path(stage.name).name != stage.name:
+                raise ValueError(
+                    f"Protocol {self.name!r} has a stage named {stage.name!r}; a "
+                    "stage name is a file name, so it cannot carry a directory."
+                )
         # The stem, because that is what a stage's files are named by: npt_0.5
         # and npt_0.7 would both write npt_0.state.xml.
         stems = {Path(stage.name).with_suffix("") for stage in self.stages}

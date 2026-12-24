@@ -195,6 +195,14 @@ def test_stage_names_must_differ_before_any_dot() -> None:
         Protocol("p", stages)
 
 
+@pytest.mark.parametrize("name", ["rep0/npt", "../npt", "/npt", "npt/"])
+def test_a_stage_name_cannot_carry_a_directory(name: str) -> None:
+    """A stage's files are found again by name in the run directory, so rep0/npt
+    would be read back as npt."""
+    with pytest.raises(ValueError, match="cannot carry a directory"):
+        Protocol("p", (Stage("npt", "nvt"), Stage(name, "nvt")))
+
+
 def test_the_standard_protocol_runs_the_documented_order() -> None:
     """Minimise, relieve the packing, mobilise, compress, anneal, settle."""
     protocol = standard_melt_equilibration(
