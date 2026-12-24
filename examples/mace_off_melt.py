@@ -91,11 +91,14 @@ def main(argv: list[str] | None = None) -> None:
         directory=classical_dir,
         target_density_g_cm3=0.85,
     )
-    chain_options = {"chain_backbone": chain.backbone, "atoms_per_chain": chain.n_atoms}
+    chain_options: dict[str, Any] = {
+        "chain_backbone": chain.backbone,
+        "atoms_per_chain": chain.n_atoms,
+    }
 
     # 2. Equilibrate with the force field: the long, cheap part.
     print(f"2. Equilibrate the classical melt at {TEMPERATURE_K:g} K.")
-    shortened = (
+    shortened: dict[str, Any] = (
         {"nvt_ps": 50.0, "compress_ps_each": 20.0, "npt_ps": 200.0, "anneal_cycles": 1}
         if args.quick
         else {}
