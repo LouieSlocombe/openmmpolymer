@@ -46,6 +46,8 @@ from .protocols import (
     RunSummary,
     Stage,
     check_chain_options,
+    reanchor,
+    relocated,
     run_protocol,
     standard_melt_equilibration,
     validate_run_inputs,
@@ -850,21 +852,19 @@ def resumable_record(
     runs = branch_runs(directory, branches)
     for path in runs:
         manifest = path / MANIFEST_NAME
-        if (
-            manifest.is_file()
-            and next(
-                missing_state_names(json.loads(manifest.read_text()).get("stages", {})),
-                None,
-            )
-            is not None
-        ):
+        if not manifest.is_file():
+            continue
+        stages = json.loads(manifest.read_text()).get("stages", {})
+        for stage in stages.values():
+            reanchor(stage, path)
+        if next(missing_state_names(stages), None) is not None:
             raise error(
                 f"{path} has completed stages with missing states; restore them "
                 "or rerun with resume=False."
             )
     fingerprint = record.get("start_state_sha256")
     if fingerprint is not None:
-        start = Path(record.get("start_state", ""))
+        start = Path(relocated(record.get("start_state", ""), runs[0]))
         if not start.is_file() or file_sha256(start) != fingerprint:
             raise error(
                 "The common preparation state is missing or no longer matches its "

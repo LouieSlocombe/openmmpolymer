@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from openmmpolymer import tg
 from openmmpolymer.tg import (
     COARSE_STEM,
     FINE_STEM,
@@ -382,6 +383,47 @@ def test_a_deleted_waypoint_falls_back_to_a_pre_cool_from_the_melt(
     assert again.restart == "precool"
     assert "different thermal history" in caplog.text
     assert PRECOOL_STEM in {result.name for result in again.fine_summary.results}
+
+    # The pre-cool is part of what the fine pass started from, so a resume
+    # asks for it again rather than handing that pass a different start.
+    resumed = run_tg_scan(
+        argon_scan_run, "run", spec=QUICK, tg_approx_k=120.0, **QUICK_EQUILIBRATION
+    )
+    assert resumed.restart == "precool"
+    assert resumed.fine_summary.results == ()
+    assert PRECOOL_STEM in resumed.fine_summary.skipped
+
+    # And it is not a measurement: only the two passes are read back.
+    report = analyse_tg("run", melt_stage=None, min_points_per_branch=2)
+    assert not any(PRECOOL_STEM in names for names in report.stages)
+    assert [curve.n_points for curve in report.curves] == [7, 9]
+
+
+@pytest.mark.usefixtures("short_pushoff")
+def test_a_finished_scan_resumes_from_another_working_directory(
+    argon_scan_run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start the fine pass recorded is a path too, and has to be found in
+    the run's own directory like every other."""
+    settings = {"spec": QUICK, "tg_approx_k": 120.0, **QUICK_EQUILIBRATION}
+    run_tg_scan(argon_scan_run, "run", **settings)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    again = run_tg_scan(argon_scan_run, tmp_path / "run", **settings)
+    assert again.coarse_summary.results == ()
+    assert again.fine_summary.results == ()
+
+
+@pytest.mark.parametrize("tg_approx_k", [None, 120.0])
+def test_a_fine_ladder_too_short_to_fit_stops_before_any_dynamics(
+    argon_run: Any, tg_approx_k: float | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It used to run both passes and then fail in the fit."""
+    monkeypatch.setattr(tg, "run_protocol", forbidden("dynamics ran"))
+    spec = replace(QUICK, min_points_per_branch=6)
+    with pytest.raises(TgError, match="would hold 11 temperatures"):
+        run_tg_scan(argon_run, "run", spec=spec, tg_approx_k=tg_approx_k)
+    assert not Path("run").exists()
 
 
 @pytest.mark.usefixtures("short_pushoff")

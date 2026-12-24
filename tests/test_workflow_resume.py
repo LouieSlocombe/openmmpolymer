@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from openmmpolymer import _workflow, mechanical, tensile, viscoelastic
+from openmmpolymer import _workflow, mechanical, protocols, tensile, viscoelastic
 from openmmpolymer._files import file_sha256
 from openmmpolymer._workflow import record_scan_request, resumable_record
 from openmmpolymer.protocols import (
@@ -18,6 +18,7 @@ from openmmpolymer.protocols import (
     ProtocolError,
     RunManifest,
     RunSummary,
+    Stage,
     run_protocol,
 )
 from openmmpolymer.simulate import RunContext
@@ -131,6 +132,35 @@ def test_rate_missing_state_refusal_keeps_short_circuiting(
     with pytest.raises(ValueError, match="completed stages with missing states"):
         resumable_record(argon_run, workflow, {}, [], resume=True, error=ValueError)
     assert snapshot_files(tmp_path, mtimes=True) == before
+
+
+def test_a_moved_rate_scan_is_resumed_from_where_it_is(
+    tmp_path: Path, argon_run: Any
+) -> None:
+    """The branches' states and their common start are recorded as paths into
+    the directory the scan ran in, which is not where it is any more."""
+    preparation = tmp_path / "moved/equilibration"
+    preparation.mkdir(parents=True)
+    start = preparation / "05.state.xml"
+    start.write_text("equilibrated state")
+    then = "gone/equilibration/05.state.xml"
+    protocol = Protocol("scan", (Stage("05", "minimise"),))
+    manifest = protocols._prepare_manifest(
+        protocol, argon_run, preparation, resume=False, state_in=None
+    )
+    manifest.stages["05"] = {"final_state": then}
+    manifest.save(preparation)
+    record = {
+        "request": {"spec": {}},
+        "start_state": then,
+        "start_state_sha256": file_sha256(start),
+    }
+    workflow = tmp_path / "moved/rate_workflow.json"
+    workflow.write_text(json.dumps(record))
+    resumed = resumable_record(
+        argon_run, workflow, {"spec": {}}, [], resume=True, error=ValueError
+    )
+    assert resumed == record
 
 
 @pytest.mark.parametrize(

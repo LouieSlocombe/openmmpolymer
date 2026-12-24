@@ -730,6 +730,7 @@ def _approach(
     explicit window, budget and resumed directory's settings have been checked.
     """
     window = None if tg_approx_k is None else fine_window(tg_approx_k, spec)
+    _require_fittable(nominal_fine_schedule(spec), spec)
     coarse = tg_coarse_scan(spec, **equilibration)
     ladder = coarse_schedule(spec)
     _report_cost(
@@ -763,21 +764,14 @@ def _approach(
     restart, start_state, start_temperature_k, precool = _restart_from(
         directory, coarse, manifest, spec, window, record
     )
+    fine_ladders = [
+        fine_schedule(start_temperature_k, window[1], spec, hold_ps=hold)
+        for hold in fine_holds
+    ]
+    _require_fittable(fine_ladders[0], spec)
     # Missing waypoints can move the start beyond the initial allowance. Check
     # every rate together before any fine pass (or its pre-cool) spends time.
-    # A resumed pre-cool still belongs to the whole scan's budget even when
-    # _restart_from no longer includes it in the stages to execute.
-    _report_cost(
-        coarse,
-        ladder,
-        [
-            fine_schedule(start_temperature_k, window[1], spec, hold_ps=hold)
-            for hold in fine_holds
-        ],
-        spec,
-        manifest,
-        precool=_precool_stage(window[0], spec) if restart == "precool" else None,
-    )
+    _report_cost(coarse, ladder, fine_ladders, spec, manifest, precool=precool)
     timestep_fs = safe_timestep_fs(start_temperature_k, run.spec)
     record.update(
         {
@@ -806,6 +800,20 @@ def _approach(
         timestep_fs=timestep_fs,
         summary=summary,
     )
+
+
+def _require_fittable(ladder: TgSchedule, spec: TgSpec) -> None:
+    """Refuse a fine ladder too short to fit, before it spends any time.
+
+    Every rate walks the same temperatures, so one ladder answers for all.
+    """
+    if ladder.n_temperatures < 2 * spec.min_points_per_branch:
+        raise TgError(
+            f"The fine pass would hold {ladder.n_temperatures} temperatures, "
+            f"which cannot give two branches of {spec.min_points_per_branch} "
+            "points. Widen window_k, lower fine_step_k, or lower "
+            "min_points_per_branch."
+        )
 
 
 def _fit_coarse(curve: QuenchCurve, spec: TgSpec) -> tuple[GlassTransition | None, str]:
@@ -885,10 +893,12 @@ def _restart_from(
     """Where the fine pass starts, and any pre-cool needed to get it there.
 
     Decided once. A fine pass already under way keeps the state it started
-    from, because a waypoint deleted since then would otherwise insert a
-    pre-cool into a ladder that is already running past it. "Under way" means
-    the same thing it means to the runner: a stage recorded whose final state
-    is still on disk, because that is the one the runner will skip.
+    from, and the pre-cool it started with: a waypoint deleted since then
+    would otherwise insert one into a ladder already running past it, and one
+    left out would hand the first fine stage a state it did not start from.
+    "Under way" means the same thing it means to the runner: a stage recorded
+    whose final state is still on disk, because that is the one the runner
+    will skip.
     """
     started = any(
         Path(str(recorded.get("final_state", ""))).is_file()
@@ -900,7 +910,7 @@ def _restart_from(
             str(record["restart"]),
             relocated(record["start_state"], directory),
             float(record["start_temperature_k"]),
-            None,
+            _precool_stage(window[0], spec) if record["restart"] == "precool" else None,
         )
 
     top = window[0]
@@ -1052,10 +1062,10 @@ def run_tg_scan(
     Raises:
         ValueError: An explicit approximate temperature is not finite and positive.
         TgError: The coarse fit did not resolve and no window was named, an
-            explicit window is empty, the scan exceeds ``spec.max_total_ns``,
-            or the directory records a scan run with different settings.
-        AnalysisError: The fine pass recorded too few temperatures to give
-            both branches ``spec.min_points_per_branch`` points.
+            explicit window is empty, the fine ladder is too short to give
+            both branches ``spec.min_points_per_branch`` points, the scan
+            exceeds ``spec.max_total_ns``, or the directory records a scan run
+            with different settings.
     """
     check_chain_options(run, chain_backbone, atoms_per_chain)
     directory = Path(run_dir)
@@ -1151,7 +1161,6 @@ def cooling_rate_series(
         TgError: As :func:`run_tg_scan`, or the rates are not distinct.
         ValueError: As :func:`run_tg_scan`, or a rate is not a positive
             number. Every rate is checked before anything runs.
-        AnalysisError: As :func:`run_tg_scan`, for any of the fine passes.
     """
     check_chain_options(run, chain_backbone, atoms_per_chain)
     holds = _fine_holds(rates_k_per_ns, spec)
@@ -1247,9 +1256,14 @@ def analyse_tg(
     curves: list[QuenchCurve] = []
     for index, candidate in enumerate([directory, *map(Path, extra_run_dirs)]):
         manifest = load_manifest(candidate)
-        for group in _group_passes(
-            candidate, quench_stages(candidate, manifest=manifest), manifest=manifest
-        ):
+        # A pre-cool only brings the melt to the top of the fine window, so it
+        # is neither a pass nor part of the one it leads into.
+        names = [
+            name
+            for name in quench_stages(candidate, manifest=manifest)
+            if name != PRECOOL_STEM
+        ]
+        for group in _group_passes(candidate, names, manifest=manifest):
             joined = ", ".join(group)
             stages.append(joined if index == 0 else f"{candidate}:{joined}")
             curves.append(quench_curve(candidate, group, manifest=manifest))

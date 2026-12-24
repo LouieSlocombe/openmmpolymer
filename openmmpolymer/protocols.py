@@ -537,7 +537,7 @@ class RunManifest:
             return None
         manifest = cls(**json.loads(path.read_text()))
         for recorded in manifest.stages.values():
-            _reanchor(recorded, Path(run_dir))
+            reanchor(recorded, Path(run_dir))
         return manifest
 
 
@@ -547,7 +547,7 @@ def relocated(path: str, directory: Path) -> str:
     return str(local) if local.is_file() else path
 
 
-def _reanchor(recorded: dict[str, Any], directory: Path) -> None:
+def reanchor(recorded: dict[str, Any], directory: Path) -> None:
     """Point a stage's recorded files at the directory its manifest was read from."""
     for key in ("final_state", "final_pdb", "csv"):
         if recorded.get(key):
