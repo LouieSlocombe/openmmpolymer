@@ -34,7 +34,7 @@ def _print_chains(chains: Any) -> None:
 def _convergence_lines(report: Any) -> Iterator[str]:
     """Whether each estimate settled as the observation window grew."""
     yield f"observation-window convergence: stage {report.stage}"
-    groups = [
+    groups: list[dict[str, Any]] = [
         report.results,
         {} if report.relaxation is None else report.relaxation.metrics,
         {} if report.structural is None else report.structural.parameters,

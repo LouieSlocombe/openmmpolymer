@@ -226,7 +226,8 @@ def _modulus_spec(*, skip: Sequence[str] = (), **fields: Any) -> ModulusSpec:
     Naming a pass is clearer than handing the flag that configures it an
     empty list.
     """
-    return ModulusSpec(**{**fields, **{_PASSES[name]: None for name in skip}})
+    skipped: dict[str, Any] = {_PASSES[name]: None for name in skip}
+    return ModulusSpec(**{**fields, **skipped})
 
 
 def _stages_ps(protocol: Protocol, arguments: argparse.Namespace) -> float:
