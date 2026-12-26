@@ -30,7 +30,6 @@ lateral axes have not relaxed.
 
 from __future__ import annotations
 
-import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -52,8 +51,6 @@ from .trajectory import (
     stage_names,
     stages_holding,
 )
-
-log = logging.getLogger(__name__)
 
 #: Largest engineering strain included by the default linear elastic fit.
 DEFAULT_STRAIN_LIMIT = 0.015
@@ -438,11 +435,15 @@ def _strain_rate_per_ns(
     Total strain over total time. The holds are read back rather than
     inferred, for the reason ``segment_duration_ps`` is recorded at all: a
     ladder split across stages or resumed part-way through knows its own
-    total time only if each piece wrote down its own.
+    total time only if each piece wrote down its own. Several replicas read
+    as one curve each start again from the unstrained cell, so the strain is
+    summed over the ladders, as the time is.
     """
     if not durations or len(durations) != len(strains) or min(durations) <= 0.0:
         return None
-    return abs(float(strains[-1])) / float(sum(durations)) * PS_PER_NS
+    size = np.abs(np.asarray(strains, dtype=np.float64))
+    ladder_ends = np.append(size[1:] <= size[:-1], True)
+    return float(size[ladder_ends].sum()) / float(sum(durations)) * PS_PER_NS
 
 
 def stress_strain(
@@ -546,7 +547,8 @@ def load_curve(
         The curve, with ``controlled="stress"``.
 
     Raises:
-        AnalysisError: There is nothing there to read.
+        AnalysisError: There is nothing there to read, or what is there is
+            not a constant-stress load.
     """
     if manifest is None:
         manifest = load_manifest(run_dir)
@@ -554,6 +556,11 @@ def load_curve(
         load_stages(run_dir, manifest=manifest) if stage is None else stage_names(stage)
     )
     samples, temperature = gather_samples(run_dir, names, manifest=manifest)
+    if "segment_applied_stress_bar" not in samples:
+        raise AnalysisError(
+            f"{', '.join(names)} recorded no applied stresses, so nothing there "
+            "was a constant-stress load."
+        )
     axis = int(samples.get("load_axis", [2.0])[0])
     lateral = [index for index in range(3) if index != axis]
     applied = np.asarray(samples["segment_applied_stress_bar"], dtype=np.float64)

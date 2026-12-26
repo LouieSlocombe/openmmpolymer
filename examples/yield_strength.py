@@ -18,8 +18,17 @@ import argparse
 import logging
 from pathlib import Path
 
+from openmmpolymer import (
+    ChainSpec,
+    YieldSpec,
+    analyse_yield,
+    build_melt,
+    run_yield_scan,
+    write_yield_report,
+)
 
-def build_parser():
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -33,18 +42,9 @@ def build_parser():
     return parser
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    # Parse first so --help works without the simulation dependencies installed.
-    from openmmpolymer import (
-        ChainSpec,
-        YieldSpec,
-        analyse_yield,
-        build_melt,
-        run_yield_scan,
-        write_yield_report,
-    )
 
     if not args.analyse_only:
         # 1. Define the polymer and cell. These are polyethylene repeat units.

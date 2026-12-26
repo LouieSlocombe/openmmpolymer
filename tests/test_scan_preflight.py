@@ -131,7 +131,7 @@ def test_scan_refuses_unverifiable_resume_before_writing_or_dynamics(
         record = json.loads(workflow.read_text())
         record["request"]["spec"]["pressure_bar"] += 1.0
         workflow.write_text(json.dumps(record))
-        message = "different settings|settings or starting inputs changed"
+        message = "different settings"
     elif damage == "missing-record":
         workflow.unlink()
         message = "without a request|workflow record"

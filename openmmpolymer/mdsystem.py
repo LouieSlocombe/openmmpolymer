@@ -225,12 +225,34 @@ def replicate_topology(components: Sequence[PackedComponent]) -> Any:
     """
     from openmm import app
 
-    modeller = app.Modeller(app.Topology(), [])
+    # Built directly rather than through Modeller.add, which copies the whole
+    # model again for each chain it adds and so takes minutes on a large cell.
+    replicated = app.Topology()
     for component in components:
-        source = read_pdb(component.pdb_path)
+        source = read_pdb(component.pdb_path).topology
         for _ in range(component.count):
-            modeller.add(source.topology, source.positions)
-    return modeller.topology
+            atoms: list[Any] = []
+            for chain in source.chains():
+                new_chain = replicated.addChain(chain.id)
+                for residue in chain.residues():
+                    new_residue = replicated.addResidue(
+                        residue.name, new_chain, residue.id, residue.insertionCode
+                    )
+                    atoms.extend(
+                        replicated.addAtom(
+                            atom.name,
+                            atom.element,
+                            new_residue,
+                            atom.id,
+                            atom.formalCharge,
+                        )
+                        for atom in residue.atoms()
+                    )
+            for bond in source.bonds():
+                replicated.addBond(
+                    atoms[bond[0].index], atoms[bond[1].index], bond.type, bond.order
+                )
+    return replicated
 
 
 def assemble_box(

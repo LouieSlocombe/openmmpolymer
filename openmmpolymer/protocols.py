@@ -137,14 +137,24 @@ class Protocol:
     stages: tuple[Stage, ...]
 
     def __post_init__(self) -> None:
-        """Reject an empty protocol or a repeated stage name."""
+        """Reject an empty protocol, or stages whose files could be confused."""
         if not self.stages:
             raise ValueError(f"Protocol {self.name!r} has no stages.")
-        names = [stage.name for stage in self.stages]
-        if len(set(names)) != len(names):
+        # A run's files are found again by name in its own directory, so
+        # rep0/npt would be read back as npt.
+        for stage in self.stages:
+            if Path(stage.name).name != stage.name:
+                raise ValueError(
+                    f"Protocol {self.name!r} has a stage named {stage.name!r}; a "
+                    "stage name is a file name, so it cannot carry a directory."
+                )
+        # The stem, because that is what a stage's files are named by: npt_0.5
+        # and npt_0.7 would both write npt_0.state.xml.
+        stems = {Path(stage.name).with_suffix("") for stage in self.stages}
+        if len(stems) != len(self.stages):
             raise ValueError(
                 f"Protocol {self.name!r} repeats a stage name; each one names "
-                "the files it writes, so they have to differ."
+                "the files it writes, so they have to differ before any dot."
             )
 
     @property
@@ -523,11 +533,37 @@ class RunManifest:
 
     @classmethod
     def load(cls, run_dir: str | Path) -> RunManifest | None:
-        """Read the manifest from *run_dir*, or None if there is not one."""
+        """Read the manifest from *run_dir*, or None if there is not one.
+
+        Each recorded file is looked for in *run_dir* first. Paths are recorded
+        as the run was given its directory, so a relative one read from another
+        working directory, or after the run was moved, would name a file that
+        is not there - or another run's.
+        """
         path = Path(run_dir) / MANIFEST_NAME
         if not path.is_file():
             return None
-        return cls(**json.loads(path.read_text()))
+        manifest = cls(**json.loads(path.read_text()))
+        for recorded in manifest.stages.values():
+            reanchor(recorded, Path(run_dir))
+        return manifest
+
+
+def relocated(path: str, directory: Path) -> str:
+    """The file of *path*'s name in *directory*, or *path* if it has none."""
+    local = directory / Path(path).name
+    return str(local) if local.is_file() else path
+
+
+def reanchor(recorded: dict[str, Any], directory: Path) -> None:
+    """Point a stage's recorded files at the directory its manifest was read from."""
+    for key in ("final_state", "final_pdb", "csv"):
+        if recorded.get(key):
+            recorded[key] = relocated(recorded[key], directory)
+    if recorded.get("waypoints"):
+        recorded["waypoints"] = [
+            relocated(path, directory) for path in recorded["waypoints"]
+        ]
 
 
 def _versions() -> dict[str, str]:
@@ -576,8 +612,7 @@ def _digest(value: bytes) -> str:
 def _run_identity(run: RunContext) -> dict[str, Any]:
     """Fingerprint the actual cell and Hamiltonian, not just build settings."""
     topology = run.box.topology
-    # Reporters update topology box vectors to the final cell. The immutable
-    # initial vectors used by dynamics are already in system_xml and box_nm.
+    # The cell is left out: system_xml and box_nm already carry its vectors.
     description = {
         "atoms": [
             [
@@ -664,7 +699,8 @@ def _validate_identity(manifest: RunManifest, identity: dict[str, Any]) -> None:
     ):
         raise ProtocolError(
             "Cannot resume: starting inputs changed (system, seed, coordinates, "
-            "topology or settings). Use a fresh run directory or rerun with resume=False."
+            "topology or settings). Use a fresh run directory or rerun with "
+            "resume=False."
         )
 
 
@@ -702,16 +738,21 @@ def check_chain_options(
     chain_backbone: Sequence[int] | None,
     atoms_per_chain: int | None,
 ) -> None:
-    """Refuse to measure chains of a blend as copies of one chain.
+    """Refuse chain options that cannot be measured with.
 
     Called before anything is written, so a refused call leaves no record.
 
     Raises:
-        ProtocolError: A backbone or chain size was given for a cell whose
-            molecules are not all alike.
+        ProtocolError: Only one of the backbone and the chain size was given,
+            or they were given for a cell whose molecules are not all alike.
     """
     if chain_backbone is None and atoms_per_chain is None:
         return
+    if chain_backbone is None or atoms_per_chain is None:
+        raise ProtocolError(
+            "Measuring the chains needs both chain_backbone and "
+            "atoms_per_chain. Pass the other one too, or neither."
+        )
     species = blend_species(run.box.topology, run.box.n_molecules)
     if species is not None:
         raise ProtocolError(
@@ -771,7 +812,13 @@ def _prepare_manifest(
             "input": source,
         }
         previous = recorded_inputs.get(stage.name)
-        if previous is not None and previous["request"] != signature:
+        # Only a finished stage holds its settings: one that failed has no
+        # result to protect, and changing them is how it gets fixed.
+        if (
+            previous is not None
+            and stage.name in manifest.stages
+            and previous["request"] != signature
+        ):
             raise ProtocolError(
                 f"Cannot resume stage {stage.name!r}: its settings or starting "
                 "state changed. Use a fresh run directory or rerun with resume=False."
@@ -825,7 +872,8 @@ def _prepare_manifest(
         manifest.chains = None
         log.info("Invalidated stages with stale upstream states: %s", sorted(invalid))
     for name, item in requested.items():
-        recorded_inputs.setdefault(name, item)
+        if name not in manifest.stages:
+            recorded_inputs[name] = item
     return manifest
 
 
@@ -873,7 +921,8 @@ class RunSummary:
         manifest_path: The manifest.
         results: Each stage's result, in order.
         skipped: Stages that were already complete and were not rerun.
-        wall_seconds: Total wall time of the stages that actually ran.
+        wall_seconds: Wall time of the whole call, its chain measurement and
+            the stages it skipped included.
         final_state: The last state written, which a later run starts from.
         chains: The chain dimensions at the end, if they were measured.
     """
@@ -947,7 +996,7 @@ def run_protocol(
     for stage in protocol.stages:
         recorded = manifest.stages.get(stage.name)
         provenance = manifest.provenance["stages"][stage.name]
-        if resume and recorded and Path(recorded.get("final_state", "")).is_file():
+        if recorded:
             log.info("Skipping %s: already complete.", stage.name)
             skipped.append(stage.name)
             state = recorded["final_state"]
@@ -970,7 +1019,8 @@ def run_protocol(
         except Exception as error:
             manifest.save(directory)
             raise ProtocolError(
-                f"Stage {stage.name!r} of {protocol.name!r} failed: {error}. "
+                f"Stage {stage.name!r} of {protocol.name!r} failed: "
+                f"{str(error).removesuffix('.')}. "
                 f"The manifest in {directory} records what completed; fix the "
                 "cause and run again to pick up from there."
             ) from error

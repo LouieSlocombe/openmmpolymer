@@ -14,7 +14,6 @@ reads a prepared cell with its System, and :func:`run_tm_scan` heats it.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -321,7 +320,8 @@ def melting_scan(spec: TmSpec = DEFAULT_SPEC) -> Protocol:
         spec.max_total_ns,
         error=TmError,
         message=lambda: (
-            f"Heating scan needs {total_ns:g} ns, above max_total_ns={spec.max_total_ns:g}."
+            f"Heating scan needs {total_ns:g} ns, above "
+            f"max_total_ns={spec.max_total_ns:g}."
         ),
     )
     return protocol
@@ -522,7 +522,10 @@ def melting_temperature(
             None,
             None,
             (
-                "Too few temperatures for both branches; extend or refine the heating ladder.",
+                (
+                    "Too few temperatures for both branches; extend or refine the "
+                    "heating ladder."
+                ),
             ),
         )
     temperature = np.asarray(curve.temperature_k, dtype=np.float64)
@@ -537,15 +540,18 @@ def melting_temperature(
         )
     if not volume.supported:
         notes.append(
-            "Specific volume did not resolve a positive discontinuity over a continuous slope change."
+            "Specific volume did not resolve a positive discontinuity over a "
+            "continuous slope change."
         )
     if not enthalpy.supported:
         notes.append(
-            "Enthalpy did not resolve a positive discontinuity over a continuous slope change."
+            "Enthalpy did not resolve a positive discontinuity over a continuous "
+            "slope change."
         )
     if volume.index != enthalpy.index:
         notes.append(
-            "Volume and enthalpy locate different intervals; the transition is ambiguous."
+            "Volume and enthalpy locate different intervals; the transition is "
+            "ambiguous."
         )
     if notes:
         return MeltingTransition(
@@ -768,22 +774,7 @@ def run_tm_scan(
             directory, RunManifest.load(directory), PROTOCOL_NAME, error=TmError
         )
 
-    def check_record(previous: dict[str, Any], manifest: RunManifest | None) -> None:
-        if path.is_file() and previous.get("request") is None:
-            raise TmError(
-                "Melting settings or starting inputs changed; use a new run directory."
-            )
-
-    check_scan_resume(
-        run,
-        path,
-        request,
-        PROTOCOL_NAME,
-        resume=resume,
-        error=TmError,
-        read_record=lambda: json.loads(path.read_text()) if path.is_file() else {},
-        precheck=check_record,
-    )
+    check_scan_resume(run, path, request, PROTOCOL_NAME, resume=resume, error=TmError)
     record_scan_request(
         path,
         {},

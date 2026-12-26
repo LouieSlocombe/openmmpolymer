@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ from ._workflow import (
     rate_request,
     record_scan_request,
     record_start,
+    recorded_run_dirs,
     require_distinct,
     require_samples,
     resumable_record,
@@ -184,7 +185,8 @@ def _property(name: str) -> RateProperty:
         tuple(ELASTIC_RATE_PROPERTIES),
         name="property_name",
         message=lambda: (
-            f"Unknown elastic property {name!r}; choose {', '.join(ELASTIC_RATE_PROPERTIES)}."
+            f"Unknown elastic property {name!r}; choose "
+            f"{', '.join(ELASTIC_RATE_PROPERTIES)}."
         ),
     )
     return ELASTIC_RATE_PROPERTIES[name]
@@ -261,7 +263,6 @@ def validate_elastic_rate_scan(
     """Validate a selected property and price all rates before any output exists."""
     _property(property_name)
     validate_rate_request(target_rate, max_extrapolation_decades)
-    require_positive(spec.elastic_strain_limit, name="strain_limit")
     holds = validate_hold_times(hold_times_ps)
     groups = tuple(
         tuple(
@@ -298,8 +299,8 @@ def validate_elastic_rate_scan(
         spec.max_total_ns,
         error=MechanicalError,
         message=lambda: (
-            f"The elastic rate scan is {plan.total_ns:.3g} ns across every rate and replica, "
-            f"over the {spec.max_total_ns:.3g} ns budget."
+            f"The elastic rate scan is {plan.total_ns:.3g} ns across every rate and "
+            f"replica, over the {spec.max_total_ns:.3g} ns budget."
         ),
     )
     return plan
@@ -451,75 +452,80 @@ def _read_rate_manifest(directory: Path) -> dict[str, Any]:
     return record
 
 
+def _recorded_stages(
+    spec: ModulusSpec,
+    property_name: str,
+    holds: Sequence[float],
+    manifests: Sequence[tuple[Path, dict[str, Any]]],
+) -> Iterator[tuple[Path, Stage, dict[str, Any]]]:
+    """Every stage a recorded scan asked for, with the samples its run kept.
+
+    Raises:
+        AnalysisError: A rate's directory is missing one of its replicas'
+            stages, or the scan records more holds than directories.
+    """
+    if len(holds) != len(manifests):
+        raise AnalysisError("Recorded hold and rate directory counts differ.")
+    for index, ((directory, manifest), hold) in enumerate(
+        zip(manifests, holds, strict=True)
+    ):
+        entries = manifest.get("stages", {})
+        rate_spec = _rate_spec(spec, property_name, hold)
+        for replica in range(spec.n_replicas):
+            protocol = _protocol(
+                rate_spec, property_name, index * spec.n_replicas + replica
+            )
+            for stage in protocol.stages:
+                entry = entries.get(stage.name)
+                if entry is None:
+                    raise AnalysisError(
+                        f"{directory} is incomplete: missing {stage.name}."
+                    )
+                yield directory, stage, entry.get("samples", {})
+
+
 def _check_recorded_scan(
     directory: Path, record: dict[str, Any], property_name: str
 ) -> dict[Path, dict[str, Any]]:
     request = record["request"]
     spec = ModulusSpec(**request["spec"])
     holds = request.get("hold_times_ps", request.get("relax_ps", []))
-    names = record.get("run_dirs", [])
-    if len(holds) != len(names):
-        raise AnalysisError("Recorded hold and rate directory counts differ.")
-    manifests: dict[Path, dict[str, Any]] = {}
-    for i, (name, hold) in enumerate(zip(names, holds, strict=True)):
-        path = (directory / name).resolve()
-        manifests[path] = _read_rate_manifest(path)
-        stages = manifests[path].get("stages", {})
-        rate_spec = _rate_spec(spec, property_name, hold)
-        for replica in range(spec.n_replicas):
-            protocol = _protocol(
-                rate_spec, property_name, i * spec.n_replicas + replica
+    paths = [(directory / name).resolve() for name in record.get("run_dirs", [])]
+    manifests = [(path, _read_rate_manifest(path)) for path in paths]
+    for rate_dir, stage, samples in _recorded_stages(
+        spec, property_name, holds, manifests
+    ):
+        key, ladder, hold = _expected_path(stage)
+        for field, expected in (
+            (key, ladder),
+            ("segment_duration_ps", [hold] * len(ladder)),
+            ("segment_temperature_k", [spec.temperature_k] * len(ladder)),
+        ):
+            require_samples(
+                samples,
+                field,
+                expected,
+                atol=1e-9,
+                message=f"{rate_dir}/{stage.name} is incomplete or has different "
+                f"{field}.",
             )
-            for stage in protocol.stages:
-                entry = stages.get(stage.name)
-                if entry is None:
-                    raise AnalysisError(
-                        f"{directory / name} is incomplete: missing {stage.name}."
-                    )
-                key, path, expected_hold = _expected_path(stage)
-                samples = entry.get("samples", {})
-                for field, expected in (
-                    (key, path),
-                    ("segment_duration_ps", [expected_hold] * len(path)),
-                    ("segment_temperature_k", [spec.temperature_k] * len(path)),
-                ):
-                    require_samples(
-                        samples,
-                        field,
-                        expected,
-                        rtol=1e-8,
-                        atol=1e-9,
-                        message=f"{directory / name}/{stage.name} is incomplete or has different {field}.",
-                    )
-                if stage.kind == "shear" and samples.get("shear_plane", [0, 2]) != [
-                    0,
-                    2,
-                ]:
-                    raise AnalysisError(
-                        "Recorded shear plane differs from the workflow."
-                    )
-                pressure = samples.get("lateral_pressure_bar")
-                if pressure is not None and pressure != [spec.pressure_bar]:
-                    raise AnalysisError(
-                        "Recorded lateral pressure differs from the workflow."
-                    )
-                loaded = _PATHS_BY_KIND.get(stage.kind)
-                axis_key = None if loaded is None else loaded.axis_key
-                if axis_key and samples.get(axis_key) != [spec.axis]:
-                    raise AnalysisError(
-                        "Recorded loading axis differs from the workflow."
-                    )
-                if stage.kind == "deform" and "reference_box_nm" in record:
-                    require_samples(
-                        samples,
-                        "reference_box_nm",
-                        record["reference_box_nm"],
-                        rtol=1e-8,
-                        atol=1e-9,
-                        message="Recorded reference box differs from the workflow.",
-                    )
-
-    return manifests
+        if stage.kind == "shear" and samples.get("shear_plane", [0, 2]) != [0, 2]:
+            raise AnalysisError("Recorded shear plane differs from the workflow.")
+        pressure = samples.get("lateral_pressure_bar")
+        if pressure is not None and pressure != [spec.pressure_bar]:
+            raise AnalysisError("Recorded lateral pressure differs from the workflow.")
+        axis_key = _PATHS_BY_KIND[stage.kind].axis_key
+        if axis_key and samples.get(axis_key) != [spec.axis]:
+            raise AnalysisError("Recorded loading axis differs from the workflow.")
+        if stage.kind == "deform" and "reference_box_nm" in record:
+            require_samples(
+                samples,
+                "reference_box_nm",
+                record["reference_box_nm"],
+                atol=1e-9,
+                message="Recorded reference box differs from the workflow.",
+            )
+    return dict(manifests)
 
 
 def _recorded_spec(record: dict[str, Any]) -> dict[str, Any] | None:
@@ -557,9 +563,7 @@ def _expand(
             request = record.get("request", {})
             if request.get("property_name", "poisson_ratio") != property_name:
                 raise AnalysisError(f"{workflow} measures another property.")
-            names = record.get("run_dirs", [])
-            if not isinstance(names, list) or not names:
-                raise AnalysisError(f"{workflow} records no rate run directories.")
+            names = recorded_run_dirs(workflow, record)
             if "spec" in request:
                 manifests = _check_recorded_scan(directory, record, property_name)
             candidates = [(directory / name, _recorded_spec(record)) for name in names]
@@ -652,7 +656,8 @@ def _observations(
             or np.any(duration <= 0)
         ):
             raise AnalysisError(
-                f"{directory}/{group[0]} needs recorded positive durations for every rung."
+                f"{directory}/{group[0]} needs recorded positive durations for every "
+                "rung."
             )
         if not np.all(np.isfinite(path)) or path.size < 2:
             raise AnalysisError("Every loading path needs at least two finite points.")
@@ -686,7 +691,8 @@ def _observations(
             if any(v is None or not math.isfinite(v) for v in requested):
                 temperature = None
                 notes.append(
-                    "Requested temperature is missing; preparation comparability is unverified."
+                    "Requested temperature is missing; preparation comparability is "
+                    "unverified."
                 )
             elif max(requested) - min(requested) > 1e-8:
                 raise AnalysisError(
@@ -703,7 +709,8 @@ def _observations(
                 pressure = float(recorded_pressure[0])
             else:
                 notes.append(
-                    "Lateral pressure is missing; preparation comparability is unverified."
+                    "Lateral pressure is missing; preparation comparability is "
+                    "unverified."
                 )
         plane: list[float] | None = None
         if name == "shear_modulus":
@@ -827,12 +834,11 @@ def _youngs_directories(
             directories.append((directory, _read_rate_manifest(directory)))
             continue
         record = json.loads(workflow.read_text())
-        names = record.get("run_dirs")
-        if not isinstance(names, list) or not names:
-            raise AnalysisError(f"{workflow} records no rate run directories.")
-        rate_dirs = [(directory / str(name)).resolve() for name in names]
+        rate_dirs = [
+            (directory / name).resolve() for name in recorded_run_dirs(workflow, record)
+        ]
         loaded = [(rate_dir, _read_rate_manifest(rate_dir)) for rate_dir in rate_dirs]
-        _check_youngs_scan(workflow, record, loaded)
+        _check_youngs_scan(record, loaded)
         directories.extend(loaded)
     require_distinct(
         [directory for directory, _ in directories], what="strain-rate measurements"
@@ -841,9 +847,7 @@ def _youngs_directories(
 
 
 def _check_youngs_scan(
-    workflow: Path,
-    record: dict[str, Any],
-    directories: Sequence[tuple[Path, dict[str, Any]]],
+    record: dict[str, Any], manifests: Sequence[tuple[Path, dict[str, Any]]]
 ) -> None:
     """A partial rate series cannot become a complete analysis by accident.
 
@@ -855,59 +859,32 @@ def _check_youngs_scan(
     if "spec" not in request:
         return
     spec = ModulusSpec(**request["spec"])
-    holds = request.get("relax_ps", [])
-    if len(holds) != len(directories):
-        raise AnalysisError(
-            f"{workflow} has inconsistent rate directory and hold counts."
-        )
-    for rate_index, ((directory, raw_manifest), hold) in enumerate(
-        zip(directories, holds, strict=True)
+    for directory, stage, samples in _recorded_stages(
+        spec, "youngs_modulus", request.get("relax_ps", []), manifests
     ):
-        entries = raw_manifest.get("stages", {})
-        rate_spec = replace(spec, relax_ps=float(hold))
-        for replica in range(spec.n_replicas):
-            protocol = deform_protocol(
-                rate_spec,
-                timestep_fs=2.0,
-                replica=rate_index * spec.n_replicas + replica,
-            )
-            for stage in protocol.stages:
-                entry = entries.get(stage.name)
-                if entry is None:
-                    raise AnalysisError(
-                        f"{directory} is incomplete: expected replica stage {stage.name}."
-                    )
-                samples = entry.get("samples", {})
-                expected = strain_ladder(
-                    float(stage.options["strain_start"]),
-                    spec.strain_increment,
-                    int(stage.options["n_steps"]),
-                )
-                require_samples(
-                    samples,
-                    "segment_strain",
-                    expected,
-                    rtol=1.0e-6,
-                    atol=1.0e-9,
-                    message=f"{directory}/{stage.name} is incomplete or has a different strain ladder.",
-                )
-                if samples.get("deform_axis", [None])[0] != spec.axis:
-                    raise AnalysisError(
-                        f"{directory}/{stage.name} has a different deformation axis."
-                    )
-                require_samples(
-                    samples,
-                    "segment_duration_ps",
-                    np.full(expected.shape, hold),
-                    message=f"{directory}/{stage.name} has missing or different rate holds.",
-                )
-                target_temperatures = samples.get("segment_temperature_k", [])
-                if target_temperatures and not np.allclose(
-                    target_temperatures, spec.temperature_k, rtol=0.0, atol=1.0e-8
-                ):
-                    raise AnalysisError(
-                        f"{directory}/{stage.name} has a different requested temperature."
-                    )
+        source = f"{directory}/{stage.name}"
+        key, ladder, hold = _expected_path(stage)
+        require_samples(
+            samples,
+            key,
+            ladder,
+            rtol=1.0e-6,
+            atol=1.0e-9,
+            message=f"{source} is incomplete or has a different strain ladder.",
+        )
+        if samples.get("deform_axis", [None])[0] != spec.axis:
+            raise AnalysisError(f"{source} has a different deformation axis.")
+        require_samples(
+            samples,
+            "segment_duration_ps",
+            [hold] * len(ladder),
+            message=f"{source} has missing or different rate holds.",
+        )
+        temperatures = samples.get("segment_temperature_k", [])
+        if temperatures and not np.allclose(
+            temperatures, spec.temperature_k, rtol=0.0, atol=1.0e-8
+        ):
+            raise AnalysisError(f"{source} has a different requested temperature.")
 
 
 def _check_comparable(curves: Sequence[StressStrain]) -> None:
@@ -987,7 +964,8 @@ def _youngs_observations(
             )
         if not resolved:
             notes.append(
-                f"Rate {rate:.6g} /ns is unresolved, including replica quality and spread."
+                f"Rate {rate:.6g} /ns is unresolved, including replica quality and "
+                "spread."
             )
         observations.append(
             RateObservation(

@@ -46,6 +46,8 @@ from .protocols import (
     RunSummary,
     Stage,
     check_chain_options,
+    reanchor,
+    relocated,
     run_protocol,
     standard_melt_equilibration,
     validate_run_inputs,
@@ -281,23 +283,6 @@ def with_timestep(stages: Iterable[Stage], timestep_fs: float) -> tuple[Stage, .
     )
 
 
-def with_reference_box(
-    stages: Iterable[Stage], reference_box_nm: Sequence[float] | None
-) -> tuple[Stage, ...]:
-    """Tell every chunk of a strained branch the cell its strain is measured from.
-
-    A state file carries the cell but not its origin, so a resumed chunk would
-    otherwise open an already-strained cell and call that the unstrained one.
-    """
-    if reference_box_nm is None:
-        return tuple(stages)
-    origin = [float(value) for value in reference_box_nm]
-    return tuple(
-        Stage(stage.name, stage.kind, {**stage.options, "reference_box_nm": origin})
-        for stage in stages
-    )
-
-
 def scan_listing(name: str, protocols: Iterable[Protocol]) -> Protocol:
     """Every stage a branched scan runs, as one protocol to price or inspect.
 
@@ -371,10 +356,10 @@ def _check_request_record(
     previous = record.get("request")
     if previous is not None and previous != request:
         raise error(
-            f"{path} records a scan run with different settings "
+            f"{path} records a scan run with different settings or starting inputs "
             f"({', '.join(_changed(previous, request)) or 'unknown'}), and "
-            "resuming would keep results measured under the old ones. Settings or starting inputs changed. Run into "
-            "a fresh directory, put the settings back, or rerun with resume=False."
+            "resuming would keep results measured under the old ones. Run into a "
+            "fresh directory, put the settings back, or rerun with resume=False."
         )
 
 
@@ -572,11 +557,22 @@ def record_scan_request(
 
 
 def scan_request(
-    run: RunContext, spec: Any, settle: Protocol, **chains: Any
+    run: RunContext,
+    spec: Any,
+    settle: Protocol,
+    *,
+    drop: Iterable[str] = (),
+    strict: bool = False,
+    **chains: Any,
 ) -> dict[str, Any]:
-    """The measurement, preparation and starting inputs of a complete scan."""
+    """The measurement, preparation and starting inputs of a complete scan.
+
+    *drop* and *strict* are as for :func:`spec_request`.
+    """
     return spec_request(
         spec,
+        drop=drop,
+        strict=strict,
         equilibration=[asdict(stage) for stage in settle.stages],
         **run_fingerprint(run),
         **chains,
@@ -624,7 +620,7 @@ class MeasurementScan[R]:
     branches: Callable[[Any, float, Sequence[float] | None], list[Protocol]]
     log_cost: Callable[[Any, Protocol, Protocol, float], None]
     analyse: Callable[[Path, Any], R]
-    log_result: Callable[[R, Any], None]
+    log_result: Callable[[R], None]
 
 
 def run_measurement[R](
@@ -680,7 +676,7 @@ def run_measurement[R](
         **chains,
     )
     report = scan.analyse(directory, spec)
-    scan.log_result(report, spec)
+    scan.log_result(report)
     return report
 
 
@@ -777,7 +773,7 @@ def write_report_files(
 def report_header(
     run_dir: str | None, *, record_run_dir: bool = True
 ) -> dict[str, Any]:
-    """What every report opens with: the version that wrote it, the run, the versions that produced it.
+    """What every report opens with: this version, the run, and the run's versions.
 
     *run_dir* None is a report with no run behind it, which records no
     versions; *record_run_dir* False keeps the versions but not the path, for
@@ -801,6 +797,14 @@ def report_header(
 def branch_runs(directory: Path, branches: Sequence[str]) -> list[Path]:
     """The run directories a rate scan writes: its equilibration, then each branch."""
     return [directory / "equilibration", *(directory / name for name in branches)]
+
+
+def recorded_run_dirs(workflow: Path, record: dict[str, Any]) -> list[str]:
+    """The rate directories the *record* read from *workflow* names, by name."""
+    names = record.get("run_dirs")
+    if not isinstance(names, list) or not names:
+        raise AnalysisError(f"{workflow} records no rate run directories.")
+    return names
 
 
 def resumable_record(
@@ -842,21 +846,19 @@ def resumable_record(
     runs = branch_runs(directory, branches)
     for path in runs:
         manifest = path / MANIFEST_NAME
-        if (
-            manifest.is_file()
-            and next(
-                missing_state_names(json.loads(manifest.read_text()).get("stages", {})),
-                None,
-            )
-            is not None
-        ):
+        if not manifest.is_file():
+            continue
+        stages = json.loads(manifest.read_text()).get("stages", {})
+        for stage in stages.values():
+            reanchor(stage, path)
+        if next(missing_state_names(stages), None) is not None:
             raise error(
                 f"{path} has completed stages with missing states; restore them "
                 "or rerun with resume=False."
             )
     fingerprint = record.get("start_state_sha256")
     if fingerprint is not None:
-        start = Path(record.get("start_state", ""))
+        start = Path(relocated(record.get("start_state", ""), runs[0]))
         if not start.is_file() or file_sha256(start) != fingerprint:
             raise error(
                 "The common preparation state is missing or no longer matches its "

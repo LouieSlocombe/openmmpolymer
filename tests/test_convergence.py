@@ -233,10 +233,10 @@ def test_relaxation_duplicate_prefix_endpoints_cannot_resolve() -> None:
     )
     assert not result.resolved
     assert all(not metric.resolved for metric in result.metrics.values())
-    assert any(
-        "distinct sampled endpoints" in note
-        for note in result.metrics["kww_mean_tau_ps"].notes
-    )
+    # The refits themselves were sound, so the endpoints are the only refusal.
+    notes = result.metrics["kww_mean_tau_ps"].notes
+    assert any("distinct sampled endpoints" in note for note in notes)
+    assert not any("unresolved fit" in note for note in notes)
 
 
 def test_prony_parameter_stability_cannot_hide_a_poor_response_fit() -> None:

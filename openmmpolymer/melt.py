@@ -40,6 +40,7 @@ from .charges import DEFAULT_CHARGE_METHOD, assign_charges
 from .forcefield import (
     DEFAULT_BACKEND,
     DEFAULT_SMIRNOFF_FORCEFIELD,
+    PolymerForceField,
     build_polymer_forcefield,
     merge_polymer_forcefields,
 )
@@ -48,10 +49,12 @@ from .mlpotential import TurboMACESpec
 from .packing import (
     DEFAULT_PACKING_DENSITY,
     PACKMOL_TIMEOUT_S,
+    PackedComponent,
     box_edge_nm,
     check_packing,
     distribute_conformers,
     pack_box,
+    require_packable_seed,
 )
 from .protocols import ProtocolError, _canonical, _run_identity, validate_run_inputs
 from .simulate import RunContext, prepare_run
@@ -106,7 +109,8 @@ def build_melt(
         spec: The chain. Its seed also seeds the packing and the run.
         n_chains: Chains in the cell.
         directory: The run directory. The build goes in its ``build``
-            subdirectory only after preparation and verification succeed.
+            subdirectory only after preparation and verification succeed. An
+            attempt that fails leaves nothing there, its log files included.
             A rebuild has to match the runs already started in it or in its
             ``equilibration`` subdirectory, where the rate
             scans keep their shared preparation.
@@ -135,11 +139,14 @@ def build_melt(
         verified assets in ``<directory>/build``.
 
     Raises:
+        ValueError: The chain's seed is one packmol cannot repeat, or a setting
+            is out of range.
         ProtocolError: A recorded asset changed or is missing, the directory
             holds a build with no record, or the build does not match the
             record or a run already started there. Nothing is overwritten.
     """
     require_integer(n_chains, name="n_chains")
+    require_packable_seed(spec.seed)
     conformers = n_chains if n_conformers is None else min(n_conformers, n_chains)
 
     def prepare(working: Path, working_cache: Path) -> tuple[ChainResult, RunContext]:
@@ -228,13 +235,14 @@ def build_blend(
 
     Raises:
         ValueError: Fewer than two components, a repeated residue name, a
-            chain count below one, or a backend other than smirnoff.
+            chain count below one, a backend other than smirnoff, or a seed
+            packmol cannot repeat.
         ProtocolError: As for :func:`build_melt`, including a directory that
             holds a melt rather than a blend.
     """
     components = tuple(components)
     check_blend(components, backend)
-    require_integer(seed, name="seed", minimum=0)
+    require_packable_seed(require_integer(seed, name="seed", minimum=0))
 
     def prepare(
         working: Path, working_cache: Path
@@ -454,6 +462,48 @@ def _verified_build[T](
     )
 
 
+def _packed_run(
+    components: Sequence[PackedComponent],
+    counts: Sequence[int],
+    molar_masses: Sequence[float],
+    forcefield: PolymerForceField,
+    system: SystemSpec,
+    build_dir: Path,
+    *,
+    pack_density_g_cm3: float,
+    packmol_timeout_s: float | None,
+    platform: str | None,
+    seed: int,
+    potential: TurboMACESpec | None,
+    progress: Callable[[str], object],
+    mix: str = "",
+) -> RunContext:
+    """Pack the chains into *build_dir*, check the cell and build its System."""
+    packed = pack_box(
+        components,
+        box_edge_nm(counts, molar_masses, pack_density_g_cm3),
+        build_dir / "packed.pdb",
+        seed=seed,
+        timeout_s=packmol_timeout_s,
+        workdir=build_dir,
+    )
+    box = assemble_box(components, packed.packed_pdb, packed.box_nm)
+    check_packing(box.topology, box.positions_nm)
+    progress(
+        f"packed: {box.n_molecules} chains{mix}, {box.topology.getNumAtoms()} atoms"
+    )
+    run = prepare_run(
+        prepare_box(box, forcefield),
+        forcefield,
+        system,
+        platform=platform,
+        seed=seed,
+        potential=potential,
+    )
+    _say_potential(potential, progress)
+    return run
+
+
 def _prepare(
     spec: ChainSpec,
     n_chains: int,
@@ -500,28 +550,20 @@ def _prepare(
     )
     progress(f"force field: {forcefield.forcefield_xml}")
 
-    components = distribute_conformers(chain.pdb_paths, n_chains)
-    packed = pack_box(
-        components,
-        box_edge_nm([n_chains], [chain.molar_mass_g_mol], pack_density_g_cm3),
-        build_dir / "packed.pdb",
-        seed=spec.seed,
-        timeout_s=packmol_timeout_s,
-        workdir=build_dir,
-    )
-    box = assemble_box(components, packed.packed_pdb, packed.box_nm)
-    check_packing(box.topology, box.positions_nm)
-    progress(f"packed: {box.n_molecules} chains, {box.topology.getNumAtoms()} atoms")
-
-    run = prepare_run(
-        prepare_box(box, forcefield),
+    run = _packed_run(
+        distribute_conformers(chain.pdb_paths, n_chains),
+        [n_chains],
+        [chain.molar_mass_g_mol],
         forcefield,
         system,
+        build_dir,
+        pack_density_g_cm3=pack_density_g_cm3,
+        packmol_timeout_s=packmol_timeout_s,
         platform=platform,
         seed=spec.seed,
         potential=potential,
+        progress=progress,
     )
-    _say_potential(potential, progress)
     return chain, run
 
 
@@ -593,28 +635,20 @@ def _prepare_blend(
             chain.pdb_paths, component.n_chains
         )
     ]
-    packed = pack_box(
-        packed_components,
-        box_edge_nm(counts, masses, pack_density_g_cm3),
-        build_dir / "packed.pdb",
-        seed=seed,
-        timeout_s=packmol_timeout_s,
-        workdir=build_dir,
-    )
-    box = assemble_box(packed_components, packed.packed_pdb, packed.box_nm)
-    check_packing(box.topology, box.positions_nm)
     mix = ", ".join(f"{n} {name}" for n, name in zip(counts, names, strict=True))
-    progress(
-        f"packed: {box.n_molecules} chains ({mix}), {box.topology.getNumAtoms()} atoms"
-    )
-
-    run = prepare_run(
-        prepare_box(box, forcefield),
+    run = _packed_run(
+        packed_components,
+        counts,
+        masses,
         forcefield,
         system,
+        build_dir,
+        pack_density_g_cm3=pack_density_g_cm3,
+        packmol_timeout_s=packmol_timeout_s,
         platform=platform,
         seed=seed,
         potential=potential,
+        progress=progress,
+        mix=f" ({mix})",
     )
-    _say_potential(potential, progress)
     return tuple(chains), run

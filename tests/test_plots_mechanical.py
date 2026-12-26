@@ -8,11 +8,13 @@ equality rather than by eye.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
+from matplotlib.container import ErrorbarContainer
 
 from openmmpolymer.elasticity import StressStrain, poisson_ratio, youngs_modulus
 from openmmpolymer.mechanical import analyse_mechanics
@@ -113,12 +115,25 @@ def test_moduli_figure_draws_available_measurements(
     if complete:
         write_bulk(tmp_path, stage="08_bulk", modulus_mpa=2222.0)
         write_shear(tmp_path, modulus_mpa=741.0)
-    axis = plot_moduli(analyse_mechanics(tmp_path, strain_limit=0.05)).axes[0]
+    report = analyse_mechanics(tmp_path, strain_limit=0.05)
+    # The planted curves are exact, so give the fits errors to draw.
+    if report.bulk is not None and report.shear is not None:
+        report = replace(
+            report,
+            bulk=replace(report.bulk, standard_error_mpa=22.0),
+            shear=replace(report.shear, standard_error_mpa=7.0),
+        )
+    axis = plot_moduli(report).axes[0]
     expected = ["E", "K", "G"] if complete else ["E"]
     assert [text.get_text() for text in axis.get_xticklabels()] == expected
     assert axis.get_ylabel() == "Modulus (MPa)"
     if complete:
         assert "consistent" in axis.get_title()
+        bars = next(
+            item for item in axis.containers if isinstance(item, ErrorbarContainer)
+        )
+        ends = np.asarray(bars.lines[2][0].get_segments())[:, :, 1]
+        np.testing.assert_allclose(np.ptp(ends, axis=1) / 2, [0.0, 22.0, 7.0])
 
 
 # --------------------------------------------------------------------------

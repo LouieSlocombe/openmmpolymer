@@ -471,7 +471,41 @@ def open_stage(files: StageFiles, *, atoms_per_chain: int | None = None) -> Ense
             f"Stage {files.stage!r} wrote no structure to read. Expected "
             f"{files.prefix}.pdb, which every stage writes at its end."
         )
-    return _open_stage(files, atoms_per_chain=atoms_per_chain)
+    if files.blend is not None:
+        raise AnalysisError(_blend_refusal(files.blend))
+    structure = read_pdb(files.topology)
+    topology = structure.topology
+    declared = atoms_per_chain if atoms_per_chain is not None else files.atoms_per_chain
+    n_chains, block = _blocks(topology, declared)
+    if declared is not None and files.n_molecules not in (None, n_chains):
+        log.info(
+            "%s: the manifest recorded %s molecules and the blocks come to %d.",
+            files.stage,
+            files.n_molecules,
+            n_chains,
+        )
+
+    universe = _universe(files.topology, files.trajectory)
+    n_frames = len(universe.trajectory)
+
+    masses, hydrogen = _chain_atoms(topology, block)
+    interval_ps = _interval_ps(universe, files.trajectory)
+    ensemble = Ensemble(
+        stage=files.stage,
+        topology=topology,
+        universe=universe,
+        n_chains=n_chains,
+        atoms_per_chain=block,
+        masses_amu=masses,
+        is_hydrogen=hydrogen,
+        n_frames=n_frames,
+        interval_ps=interval_ps,
+        topology_path=files.topology,
+        trajectory_path=files.trajectory,
+    )
+    if not ensemble.is_snapshot:
+        _check_unwrapped(ensemble)
+    return ensemble
 
 
 def _prefix_of(
@@ -556,46 +590,6 @@ def _coordinate_paths(prefix: Path) -> tuple[str | None, str | None]:
         )
     snapshot = prefix.with_suffix(".pdb")
     return None, str(snapshot) if snapshot.is_file() else None
-
-
-def _open_stage(files: StageFiles, *, atoms_per_chain: int | None = None) -> Ensemble:
-    """Build an :class:`Ensemble` from resolved paths."""
-    assert files.topology is not None  # open_stage checked this
-    if files.blend is not None:
-        raise AnalysisError(_blend_refusal(files.blend))
-    structure = read_pdb(files.topology)
-    topology = structure.topology
-    declared = atoms_per_chain if atoms_per_chain is not None else files.atoms_per_chain
-    n_chains, block = _blocks(topology, declared)
-    if declared is not None and files.n_molecules not in (None, n_chains):
-        log.info(
-            "%s: the manifest recorded %s molecules and the blocks come to %d.",
-            files.stage,
-            files.n_molecules,
-            n_chains,
-        )
-
-    universe = _universe(files.topology, files.trajectory)
-    n_frames = len(universe.trajectory)
-
-    masses, hydrogen = _chain_atoms(topology, block)
-    interval_ps = _interval_ps(universe, files.trajectory)
-    ensemble = Ensemble(
-        stage=files.stage,
-        topology=topology,
-        universe=universe,
-        n_chains=n_chains,
-        atoms_per_chain=block,
-        masses_amu=masses,
-        is_hydrogen=hydrogen,
-        n_frames=n_frames,
-        interval_ps=interval_ps,
-        topology_path=files.topology,
-        trajectory_path=files.trajectory,
-    )
-    if not ensemble.is_snapshot:
-        _check_unwrapped(ensemble)
-    return ensemble
 
 
 def _universe(topology_path: str, trajectory_path: str | None) -> Any:

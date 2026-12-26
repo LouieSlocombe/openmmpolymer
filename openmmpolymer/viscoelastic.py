@@ -52,6 +52,7 @@ from ._fitting import NEGLIGIBLE, PS_PER_NS
 from ._validation import (
     require_axis,
     require_choice,
+    require_finite,
     require_integer,
     require_nonnegative,
     require_plane,
@@ -66,7 +67,6 @@ from ._workflow import (
     run_measurement,
     sample_spread,
     scan_listing,
-    with_reference_box,
     write_report_files,
 )
 from .chain import DEFAULT_CHARACTERISTIC_RATIO
@@ -188,7 +188,11 @@ class RelaxationSpec:
     max_total_ns: float | None = None
 
     def __post_init__(self) -> None:
-        """Reject a spec that cannot describe a relaxation, at the call site."""
+        """Reject a spec that cannot describe a relaxation, at the call site.
+
+        A strain nothing can apply would otherwise be found only once the
+        equilibration in front of it had run.
+        """
         require_positive_fields(
             self,
             (
@@ -204,6 +208,7 @@ class RelaxationSpec:
             optional=("max_total_ns",),
         )
         require_positive(abs(self.step_strain), name="step_strain")
+        require_finite(self.poisson, name="poisson")
         require_integer(self.n_replicas, minimum=1, name="n_replicas")
         require_integer(self.bins_per_decade, minimum=1, name="bins_per_decade")
         require_choice(self.mode, RELAX_MODES, name="mode")
@@ -220,11 +225,25 @@ class RelaxationSpec:
                 raise ValueError(
                     "linearity_strains is empty; pass None to skip the pass."
                 )
+            for value in self.linearity_strains:
+                require_finite(value, name="linearity_strains")
             if any(abs(value) <= 0.0 for value in self.linearity_strains):
                 raise ValueError(
                     f"linearity_strains={self.linearity_strains} must all be "
                     "non-zero strains."
                 )
+        strains = (self.step_strain, *(self.linearity_strains or ()))
+        if len(set(strains)) != len(strains):
+            raise ValueError(
+                f"linearity_strains={self.linearity_strains} repeats a strain, or "
+                f"step_strain={self.step_strain}. Each costs a full set of "
+                "replicas, and only different strains can be compared."
+            )
+        if self.mode == "tensile" and min(strains) <= -1.0:
+            raise ValueError(
+                f"A tensile strain of {min(strains)} leaves no cell. It has to be "
+                "above -1."
+            )
 
 
 DEFAULT_SPEC = RelaxationSpec()
@@ -350,12 +369,18 @@ def relax_schedule(spec: RelaxationSpec) -> RelaxationSchedule:
 
 
 def _relax_stages(
-    stem: str, spec: RelaxationSpec, *, timestep_fs: float, strain: float
+    stem: str,
+    spec: RelaxationSpec,
+    *,
+    timestep_fs: float,
+    strain: float,
+    reference_box_nm: Sequence[float] | None,
 ) -> tuple[Stage, ...]:
     """Turn one relaxation into the stages that run it, split for resume.
 
-    Each chunk is told where it sits on the relaxation clock and whether the
-    strain is already applied, because neither survives in a state file. A
+    Each chunk is told where it sits on the relaxation clock, whether the
+    strain is already applied and what cell it is measured from, because none
+    of them survives in a state file. A
     resumed chunk that called its own start time zero would fold the slow end
     of the decay back on top of the fast end, and one that strained again
     would measure the response to six per cent while reporting three. Only
@@ -394,6 +419,8 @@ def _relax_stages(
             options["plane"] = tuple(spec.plane)
         else:
             options["axis"] = spec.axis
+        if reference_box_nm is not None:
+            options["reference_box_nm"] = list(reference_box_nm)
         stages.append(Stage(f"{stem}_{index:02d}", "relax", options))
         done += length
     return tuple(stages)
@@ -426,9 +453,13 @@ def relax_protocol(
     """
     applied = spec.step_strain if strain is None else float(strain)
     stages = _relax_stages(
-        f"{stem}_r{replica}", spec, timestep_fs=timestep_fs, strain=applied
+        f"{stem}_r{replica}",
+        spec,
+        timestep_fs=timestep_fs,
+        strain=applied,
+        reference_box_nm=reference_box_nm,
     )
-    return Protocol(PROTOCOL_NAME, with_reference_box(stages, reference_box_nm))
+    return Protocol(PROTOCOL_NAME, stages)
 
 
 def equilibration_protocol(
@@ -623,7 +654,7 @@ SCAN: MeasurementScan[RelaxationReport] = MeasurementScan(
     ),
     log_cost=_log_cost,
     analyse=lambda directory, spec: analyse_relaxation(directory),
-    log_result=lambda report, spec: _log_result(report),
+    log_result=_log_result,
 )
 
 
@@ -769,7 +800,7 @@ def analyse_relaxation(
                 "is it saying the same thing."
             )
         )
-    if not prony.plateau_reached:
+    if prony.still_decaying:
         notes.append(
             "The slowest term in the spectrum carries most of the weight, so "
             "the decay was still going when the run stopped. Whatever "

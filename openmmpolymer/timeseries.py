@@ -958,7 +958,7 @@ def _is_transition(
         return False
     spacing = _temperature_step(temperature_k)
     lower = float(temperature_k[break_index - 1]) - spacing
-    upper = float(temperature_k[min(break_index, temperature_k.size - 1)]) + spacing
+    upper = float(temperature_k[break_index]) + spacing
     return lower <= crossing_k <= upper
 
 

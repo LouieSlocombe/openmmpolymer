@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import openmm as mm
 import pytest
-from openmm import unit
+from openmm import app, unit
 from openmm.app.internal.xtc_utils import get_xtc_nframes
 
 from openmmpolymer.reporters import (
@@ -21,7 +21,7 @@ from openmmpolymer.reporters import (
     topology_path,
     trajectory_path,
 )
-from openmmpolymer.simulate import run_nvt
+from openmmpolymer.simulate import run_npt, run_nvt
 from openmmpolymer.timeseries import CSV_FIELDS, read_state_data
 
 from .helpers import bare_simulation
@@ -317,11 +317,24 @@ def test_naming_a_format_as_a_string_keeps_the_interval_it_always_had(
     assert get_xtc_nframes(b"02_nvt.xtc") == 10
 
 
+@pytest.mark.parametrize(
+    ("trajectory", "warned"),
+    [
+        (TrajectoryOptions("xtc", interval_ps=10.0), True),
+        # Ten times the state-data interval, which is too long just the same.
+        ("xtc", True),
+        (TrajectoryOptions("none", interval_ps=10.0), False),
+    ],
+)
 def test_a_stage_too_short_to_reach_a_frame_says_so(
-    dimer_argon_run: Any, caplog: pytest.LogCaptureFixture
+    dimer_argon_run: Any,
+    caplog: pytest.LogCaptureFixture,
+    trajectory: TrajectoryOptions | str,
+    warned: bool,
 ) -> None:
     """It writes an unreadable empty trajectory, which is what a frame interval
-    of ten picoseconds does to any stage shorter than that."""
+    of ten picoseconds does to any stage shorter than that. A stage that writes
+    no trajectory has no frames to miss."""
     with caplog.at_level(logging.WARNING, logger="openmmpolymer.simulate"):
         run_nvt(
             dimer_argon_run,
@@ -329,9 +342,44 @@ def test_a_stage_too_short_to_reach_a_frame_says_so(
             temperature_k=120.0,
             duration_ps=2.0,
             friction_ps=20.0,
-            trajectory=TrajectoryOptions("xtc", interval_ps=10.0),
+            trajectory=trajectory,
         )
-    assert "no frames in it" in caplog.text
+    assert ("no frames in it" in caplog.text) is warned
+
+
+def test_a_trajectorys_topology_carries_the_cell_its_stage_starts_in(
+    dimer_argon_run: Any,
+) -> None:
+    """Not the packed cell, which a compressed stage left long ago - and the
+    packed topology every stage shares is not changed to say so."""
+    first = run_npt(
+        dimer_argon_run,
+        "01_npt",
+        temperature_k=120.0,
+        pressure_bar=300.0,
+        duration_ps=2.0,
+        friction_ps=20.0,
+        barostat_frequency=5,
+    )
+    run_nvt(
+        dimer_argon_run,
+        "02_nvt",
+        temperature_k=120.0,
+        duration_ps=0.2,
+        trajectory=TrajectoryOptions("xtc", interval_ps=0.1),
+        state_in=first.final_state,
+    )
+
+    def edge_nm(path: str) -> float:
+        vectors = app.PDBFile(path).topology.getPeriodicBoxVectors()
+        return float(vectors[0][0].value_in_unit(unit.nanometer))
+
+    assert edge_nm("02_nvt_topology.pdb") == edge_nm("01_npt.pdb")
+    assert edge_nm("02_nvt_topology.pdb") != dimer_argon_run.box.box_nm[0]
+    packed = dimer_argon_run.box.topology.getPeriodicBoxVectors()
+    assert packed[0][0].value_in_unit(unit.nanometer) == pytest.approx(
+        dimer_argon_run.box.box_nm[0]
+    )
 
 
 def test_a_pdb_trajectory_is_kept_apart_from_the_closing_structure(

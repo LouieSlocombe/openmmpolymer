@@ -77,6 +77,18 @@ YOUNGS_RATE = "--modulus-relax-times 10,50,100 --target-strain-rate 0.01"
                 ("yield", "--yield-fit-max-strain 0.5"),
             )
         ),
+        # The melt a scan settles first, and the figures its report ends with, are
+        # checked with everything else rather than after the build or the dynamics.
+        *(
+            (f"[*]CC[*] --protocol {name}", f"--melt-temperature {temperature}")
+            for name in ("modulus", "breaking", "elongation", "yield", "relax")
+            for temperature in ("-5", "nan")
+        ),
+        (f"[*]CC[*] --protocol modulus {YOUNGS_RATE}", "--melt-temperature -5"),
+        *(
+            ("[*]CC[*]", f"--figure-format {figure_format}")
+            for figure_format in (".png", "not-a-format", "bogus")
+        ),
         # Generic rate controls: missing, incompatible and conflicting options.
         *(
             ("[*]CC[*] --protocol yield --dry-run", flags)
@@ -189,7 +201,7 @@ def test_report_refusals_are_cli_errors_without_a_traceback(
         monkeypatch.setattr(cli, "run_breaking_scan", refused)
         argv = ["[*]CC[*]", "--protocol", "breaking"]
     with pytest.raises(SystemExit, match="2"):
-        cli.main([*argv, "--figure-format", "not-a-format"])
+        cli.main(argv)
     error = capsys.readouterr().err
     assert "error: figure_format" in error
     assert "Traceback" not in error

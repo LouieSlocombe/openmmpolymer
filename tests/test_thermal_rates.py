@@ -333,6 +333,10 @@ def test_all_rates_and_replicas_branch_from_same_state_with_fresh_streams(
         crystalline=True,
     )
     assert len(report.observations) == 6
+    # Only a crystal is declared crystalline; a melt's scan lacks nothing by it.
+    declared = report.observations[0].conditions.get("crystalline_supplied")
+    assert declared is (True if property_name == "melting_temperature" else None)
+    assert not any("crystalline_supplied" in note for note in report.notes)
     assert len(fake_dynamics) == 7
     branches = fake_dynamics[1:]
     assert {str(call["state_in"]) for call in branches} == {

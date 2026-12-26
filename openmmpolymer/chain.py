@@ -473,8 +473,8 @@ def assemble_chain(spec: ChainSpec, n_units: int | None = None) -> Chem.Mol:
 
     Args:
         spec: What to build.
-        n_units: Override the degree of polymerization, for building the short
-            template oligomer the grown embedder needs.
+        n_units: Override the degree of polymerization, for a shorter or
+            longer chain of the same chemistry.
 
     Returns:
         A sanitised RDKit molecule with implicit hydrogens, whose atoms carry
@@ -614,27 +614,13 @@ def _characteristic_ratio(
     return float(ends @ ends) / (n_bonds * bond_length_nm**2)
 
 
-def _anchor_units(mol: Chem.Mol, which: str) -> dict[int, int]:
-    """Each unit's head or tail backbone anchor atom index, found in one pass."""
+def _anchors(mol: Chem.Mol, n_units: int, which: str) -> list[int]:
+    """Every unit's head or tail backbone anchor atom index, in unit order."""
     prop = f"_omp_{which}_anchor"
     found: dict[int, int] = {}
     for atom in _atoms(mol):
         if atom.HasProp(prop) and atom.HasProp("_omp_unit"):
             found.setdefault(atom.GetIntProp("_omp_unit"), int(atom.GetIdx()))
-    return found
-
-
-def _anchor(mol: Chem.Mol, unit: int, which: str) -> int:
-    """Return the index of unit *unit*'s head or tail backbone anchor atom."""
-    try:
-        return _anchor_units(mol, which)[unit]
-    except KeyError:
-        raise ChainError(f"Unit {unit} has no {which} anchor.") from None
-
-
-def _anchors(mol: Chem.Mol, n_units: int, which: str) -> list[int]:
-    """Every unit's head or tail anchor atom index, in unit order."""
-    found = _anchor_units(mol, which)
     for unit in range(n_units):
         if unit not in found:
             raise ChainError(f"Unit {unit} has no {which} anchor.")
@@ -653,8 +639,8 @@ def backbone_path(mol: Chem.Mol, n_units: int) -> tuple[int, ...]:
         anchor to the last unit's tail anchor, which for a linear chain is the
         backbone.
     """
-    start = _anchor(mol, 0, "head")
-    end = _anchor(mol, n_units - 1, "tail")
+    start = _anchors(mol, n_units, "head")[0]
+    end = _anchors(mol, n_units, "tail")[-1]
     return tuple(int(idx) for idx in Chem.GetShortestPath(mol, start, end))
 
 
@@ -1005,11 +991,10 @@ def _turn_past_anchor(
     anchor's own substituents, or, where that line is not a bond, against the
     backbone atom before it. The relaxation then sorts the atoms out, and
     where one of them is a stereocentre or the end of a stereo double bond it
-    picks the configuration. Instead
-    the head goes first into the anchor's open valence - opposite the sum of
-    the bonds it already has - and then the head and the anchor's
-    substituents turn together about the real bond into the anchor, so the
-    torsion changes and nothing else does.
+    picks the configuration. Instead the head goes first into the anchor's open
+    valence - opposite the sum of the bonds it already has - and then the head
+    and the anchor's substituents turn together about the real bond into the
+    anchor, so the torsion changes and nothing else does.
 
     Args:
         coords: Positions placed so far.
@@ -1061,7 +1046,7 @@ def _adjacent_pairs(
     heads: Sequence[int],
     tails: Sequence[int],
 ) -> list[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]:
-    """Return each unit's heavy-atom pairs with the unit behind, more than three bonds apart.
+    """Return each unit's heavy-atom pairs with the unit behind, past three bonds.
 
     Units meet only at the junction bond, so a pair's separation is the bond
     distance from one atom to its unit's tail anchor, one for the junction, and
@@ -1176,12 +1161,11 @@ def _grow_conformer(
     bond joining the two, each by a torsion drawn from the trans/gauche set -
     except the second unit's first spin, which has nothing before it to be
     trans to and is drawn uniformly. In a chain with stated stereochemistry the
-    first spin is :func:`_turn_past_anchor` instead, which keeps it;
-    see :func:`_tail_anchors` for why the rest keep the plain spin. A
-    placement that puts a heavy atom within
-    :data:`_OVERLAP_ANGSTROM` of a heavy atom two or more units back is
-    rejected and redrawn; when a unit runs out of draws, growth backs up two
-    units and tries again.
+    first spin is :func:`_turn_past_anchor` instead, which keeps it; see
+    :func:`_tail_anchors` for why the rest keep the plain spin. A placement
+    that puts a heavy atom within :data:`_OVERLAP_ANGSTROM` of a heavy atom two
+    or more units back is rejected and redrawn; when a unit runs out of draws,
+    growth backs up two units and tries again.
 
     Args:
         mol: The chain, with explicit hydrogens.
@@ -1408,24 +1392,29 @@ def _atom_names(mol: Chem.Mol) -> list[str]:
 
     PDB atom names are four columns wide and ``PDBFile.writeModel`` truncates
     to four without complaint, so a naive ``C1000`` scheme silently produces
-    duplicates. Counting per element in base 36 fits 46655 carbons.
+    duplicates. Counting per element in base 36 fits 46655 carbons. The count
+    skips a name another element has taken: the 757th carbon would be ``CL1``,
+    and so would the first chlorine.
 
     Raises:
         ChainError: An element has more atoms than four columns can name.
     """
     counts: dict[str, int] = {}
-    names: list[str] = []
+    # A dict for its order: the names given so far, in atom order.
+    names: dict[str, None] = {}
     for atom in _atoms(mol):
         symbol = atom.GetSymbol().upper()
-        counts[symbol] = counts.get(symbol, 0) + 1
-        name = f"{symbol}{np.base_repr(counts[symbol], 36)}"
+        name = symbol
+        while name == symbol or name in names:
+            counts[symbol] = counts.get(symbol, 0) + 1
+            name = f"{symbol}{np.base_repr(counts[symbol], 36)}"
         if len(name) > 4:
             raise ChainError(
                 f"{counts[symbol]} {symbol} atoms cannot be given unique "
                 "four-character PDB names. Build a shorter chain."
             )
-        names.append(name)
-    return names
+        names[name] = None
+    return list(names)
 
 
 def _label_atoms(mol: Chem.Mol, residue_name: str) -> None:
@@ -1509,7 +1498,7 @@ def build_chain(
     require_integer(n_conformers, name="n_conformers")
     require_choice(embedder, EMBEDDERS, name="embedder")
     directory = Path(output_dir) if output_dir is not None else Path()
-    directory.mkdir(parents=True, exist_ok=True)
+    (directory / output_prefix).parent.mkdir(parents=True, exist_ok=True)
 
     units = spec.degree_of_polymerization
     choices = _tacticity_choices(spec, units)

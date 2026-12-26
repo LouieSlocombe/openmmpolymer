@@ -2,7 +2,9 @@
 
 A monomer SMILES becomes an equilibrated, measured melt::
 
-    from openmmpolymer import ChainSpec, build_melt, run_protocol, standard_melt_equilibration
+    from openmmpolymer import (
+        ChainSpec, build_melt, run_protocol, standard_melt_equilibration
+    )
 
     chain, run = build_melt(
         ChainSpec(monomer_smiles="[*]CC[*]", degree_of_polymerization=20,

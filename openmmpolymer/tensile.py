@@ -56,10 +56,9 @@ from ._workflow import (
     missing_state_names,
     require_positive_fields,
     run_branched_scan,
-    run_fingerprint,
     sample_spread,
     scan_listing,
-    spec_request,
+    scan_request,
     write_report_files,
 )
 from .chain import DEFAULT_CHARACTERISTIC_RATIO
@@ -547,14 +546,9 @@ def _check_resume(
             f"Cannot resume {measurement.name} scan with different settings. Restore "
             "the original request, use a fresh directory, or rerun with resume=False."
         )
-    if manifest is None:
+    # Stages with no record at all are refused by the check this one precedes.
+    if manifest is None or not previous:
         return
-    if manifest.stages and not previous:
-        raise measurement.error(
-            f"{directory} already contains stages without a matching "
-            f"{measurement.name} workflow record. Use a fresh directory or rerun "
-            "with resume=False."
-        )
     plans = (settle, *ladders)
     completed = set(manifest.stages)
     if completed - {stage.name for plan in plans for stage in plan.stages}:
@@ -657,13 +651,7 @@ def _run_scan[R: BreakingReport | ElongationReport | YieldReport](
     )
     # Strict: a value JSON cannot encode is refused here, where the other
     # scans' requests stringify it.
-    request = spec_request(
-        spec,
-        drop=("max_total_ns",),
-        strict=True,
-        equilibration=[asdict(stage) for stage in settle.stages],
-        **run_fingerprint(run),
-    )
+    request = scan_request(run, spec, settle, drop=("max_total_ns",), strict=True)
     schedule = tensile_schedule(spec)
     log.info(
         "%s scan: %d replicas, %.3g ns total, %.3g average strain/ns.",

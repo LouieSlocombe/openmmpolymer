@@ -34,7 +34,6 @@ it.
 
 from __future__ import annotations
 
-import logging
 import math
 from dataclasses import dataclass
 
@@ -44,8 +43,6 @@ import numpy.typing as npt
 from ._fitting import TINY
 from ._validation import require_integer, require_positive
 from .trajectory import AnalysisError, Ensemble, _load_chain_frames
-
-log = logging.getLogger(__name__)
 
 #: Wavevectors evaluated at once. The sum over atoms is a matrix product, and
 #: the whole set of wavevectors against a large cell would not fit in memory,

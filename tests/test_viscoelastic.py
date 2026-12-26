@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from openmmpolymer._cli_reports import _relaxation_lines
 from openmmpolymer.protocols import run_protocol
 from openmmpolymer.relaxation import relaxation_curve
 from openmmpolymer.simulate import relax_bin_edges_ps, run_minimise, run_relax
@@ -88,6 +89,12 @@ SCAN = RelaxationSpec(
         ({"sample_every_ps": 1.0e6}, "no time axis"),
         ({"linearity_strains": ()}, "pass None"),
         ({"linearity_strains": (0.0,)}, "non-zero"),
+        ({"linearity_strains": (float("nan"),)}, "linearity_strains"),
+        ({"linearity_strains": (0.01, 0.01)}, "repeats a strain"),
+        ({"linearity_strains": (0.03,)}, "repeats a strain"),
+        ({"linearity_strains": (0.01, -1.5)}, "above -1"),
+        ({"step_strain": -1.0}, "above -1"),
+        ({"poisson": float("nan")}, "poisson"),
     ],
 )
 def test_a_spec_that_cannot_describe_a_relaxation_is_refused(
@@ -332,6 +339,20 @@ def test_a_curve_that_relaxes_to_zero_raises_no_conflict(tmp_path: Path) -> None
     assert not any("quote the spectrum" in note for note in report.notes)
     assert report.kww is not None and report.kww.resolved
     assert report.resolved
+
+
+def test_a_spectrum_with_no_weight_is_not_called_a_decay_cut_short(
+    tmp_path: Path,
+) -> None:
+    """A modulus that never moved gives the fit nothing to put on any term.
+    That reached no plateau, but it was not caught decaying either."""
+    write_relaxation(tmp_path, modulus_mpa=0.0, equilibrium_mpa=500.0)
+    report = analyse_relaxation(tmp_path)
+    assert report.prony is not None
+    assert report.prony.n_active == 0
+    assert not report.prony.plateau_reached
+    assert not any("still going" in note for note in report.notes)
+    assert not any("still decaying" in line for line in _relaxation_lines(report))
 
 
 def test_a_cell_that_was_already_stressed_says_so(tmp_path: Path) -> None:

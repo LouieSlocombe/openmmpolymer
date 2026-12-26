@@ -355,6 +355,18 @@ def test_a_blend_that_cannot_be_built_safely_is_refused_first(
     assert not staged_blend["builds"]
 
 
+def test_a_seed_packmol_would_not_repeat_is_refused_before_the_chemistry(
+    staged_melt: dict[str, Any], staged_blend: dict[str, Any]
+) -> None:
+    """The chain alone can take minutes to parameterise."""
+    with pytest.raises(ValueError, match="random seed"):
+        build_melt(replace(PE, seed=-1), 30, "run", target_density_g_cm3=0.85)
+    with pytest.raises(ValueError, match="2147483647"):
+        build_blend(BLEND, "run", target_density_g_cm3=0.95, seed=2**31)
+    assert not Path("run").exists()
+    assert not staged_melt["builds"] and not staged_blend["builds"]
+
+
 def test_a_blend_component_holds_at_least_one_chain() -> None:
     with pytest.raises(ValueError, match="n_chains"):
         BlendComponent(PE, 0)

@@ -533,7 +533,8 @@ def structural_window_convergence(
     boxes = box_vectors_nm(ensemble)
     if not np.all(np.isfinite(boxes)) or np.any(np.linalg.det(boxes) <= 0):
         raise AnalysisError(
-            "Structural convergence needs finite cell vectors and positive cell volumes."
+            "Structural convergence needs finite cell vectors and positive cell "
+            "volumes."
         )
     options: dict[str, Any] = dict(
         stride=stride,

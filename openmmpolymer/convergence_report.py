@@ -21,6 +21,7 @@ from ._validation import require_integer
 from ._workflow import optional, report_header
 from .conformation import chain_conformation
 from .convergence import (
+    DEFAULT_DISCARD_FRACTION,
     DEFAULT_MIN_SAMPLES,
     DEFAULT_RELATIVE_TOLERANCE,
     DEFAULT_WINDOW_FRACTIONS,
@@ -81,7 +82,7 @@ def analyse_convergence(
     window_fractions: Sequence[float] = DEFAULT_WINDOW_FRACTIONS,
     relative_tolerance: float = DEFAULT_RELATIVE_TOLERANCE,
     min_effective_samples: float = float(DEFAULT_MIN_SAMPLES),
-    discard_fraction: float = 0.1,
+    discard_fraction: float = DEFAULT_DISCARD_FRACTION,
 ) -> ConvergenceReport:
     """Read time-window diagnostics from a saved run without running dynamics.
 

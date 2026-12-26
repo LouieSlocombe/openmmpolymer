@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,9 @@ from openmmpolymer.mdsystem import assemble_box
 from openmmpolymer.packing import (
     PackedComponent,
     PackmolError,
+    _find_packmol,
     _render_packmol_input,
+    _run_packmol,
     box_edge_nm,
     check_packing,
     distribute_conformers,
@@ -146,7 +149,12 @@ def test_a_packmol_named_by_the_environment_has_to_exist(
     ("script", "timeout_s", "message"),
     [
         # packmol can exit zero without converging, so the output is read.
-        ("cat > /dev/null\necho 'not converged'", None, "did not report success"),
+        # What it said is repeated: a failed build discards the log it is in.
+        (
+            "cat > /dev/null\necho 'not converged'",
+            None,
+            r"(?s)did not report success.*not converged",
+        ),
         # Its own failure codes start at 170 and are worth naming.
         ("cat > /dev/null\necho boom\nexit 171", None, r"171.*could not satisfy"),
         ("sleep 5", 0.1, "did not finish within 0.1 s"),
@@ -331,6 +339,55 @@ def test_real_packmol_packs_a_cell_that_passes_the_checks(tmp_path: Path) -> Non
     assert box.n_molecules == 40
 
 
+@pytest.mark.packmol
+def test_real_packmol_packs_under_a_path_with_a_space(tmp_path: Path) -> None:
+    """And the input it leaves behind still works once its directory has moved.
+
+    packmol ends an unquoted file name at a space, and a verified build is
+    renamed into place after it is packed.
+    """
+    build = tmp_path / "my melts" / "scratch"
+    build.mkdir(parents=True)
+    components = [PackedComponent(build_dimer_pdb(build / "dimer.pdb"), 10)]
+    packed = pack_box(components, 3.0, build / "packed.pdb", seed=3)
+    first = Path(packed.packed_pdb).read_text()
+
+    moved = build.rename(tmp_path / "my melts" / "build")
+    (moved / "packed.pdb").unlink()
+    _run_packmol(_find_packmol(), moved / "packed.inp", 60.0)
+    assert (moved / "packed.pdb").read_text() == first
+
+
+@pytest.mark.packmol
+def test_real_packmol_reads_and_writes_names_holding_a_space(tmp_path: Path) -> None:
+    components = [PackedComponent(build_dimer_pdb(tmp_path / "a dimer.pdb"), 4)]
+    packed = pack_box(components, 3.0, tmp_path / "the cell.pdb", seed=3)
+    box = assemble_box(components, packed.packed_pdb, packed.box_nm)
+    assert box.n_molecules == 4
+
+
+@pytest.mark.parametrize("seed", [-1, 2**31, True, 1.0])
+def test_a_seed_packmol_would_not_repeat_is_refused(
+    fake_packmol: Path, tmp_path: Path, seed: Any
+) -> None:
+    """-1 asks packmol for a seed from the clock."""
+    source = build_dimer_pdb(tmp_path / "dimer.pdb")
+    with pytest.raises((ValueError, TypeError), match="seed="):
+        pack_box([PackedComponent(source, 1)], 3.0, "packed.pdb", seed=seed)
+    assert not Path("packed.inp").exists()
+
+
+def test_a_packmol_named_relative_to_the_caller_is_still_found(
+    fake_packmol: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It runs in the directory it packs in, which the name is not relative to."""
+    source = build_dimer_pdb(tmp_path / "dimer.pdb")
+    monkeypatch.setenv("PACKMOL_FAKE_OUTPUT", source)
+    monkeypatch.setenv("PACKMOL", os.path.relpath(fake_packmol))
+    packed = pack_box([PackedComponent(source, 1)], 3.0, "elsewhere/packed.pdb")
+    assert Path(packed.packed_pdb).is_file()
+
+
 def _residues(*residues: tuple[str, int, tuple[tuple[int, int], ...]]) -> Any:
     """A topology of carbon residues, each with bonds given by local index."""
     from openmm import app
@@ -367,6 +424,20 @@ def test_a_ring_is_found_only_in_the_polymer_that_has_one(ring_first: bool) -> N
         neighbours.setdefault(second.index, []).append(first.index)
     rings = [sorted(found) for found in _find_rings(topology, neighbours)]
     assert rings == ([[0, 1, 2, 3], [8, 9, 10, 11]] if ring_first else [[4, 5, 6, 7]])
+
+
+def test_rings_are_not_copied_between_chains_of_different_lengths() -> None:
+    """One residue name can cover chains of several sizes, each with its own rings."""
+    from openmmpolymer.packing import _find_rings
+
+    long = ("RNG", 5, ((0, 1), (1, 2), (2, 3), (3, 4), (4, 1)))
+    topology = _residues(("RNG", 4, _SQUARE), long, long)
+    neighbours: dict[int, list[int]] = {}
+    for first, second in topology.bonds():
+        neighbours.setdefault(first.index, []).append(second.index)
+        neighbours.setdefault(second.index, []).append(first.index)
+    rings = [sorted(found) for found in _find_rings(topology, neighbours)]
+    assert rings == [[0, 1, 2, 3], [5, 6, 7, 8], [10, 11, 12, 13]]
 
 
 def test_a_cell_of_one_chain_is_not_a_blend() -> None:

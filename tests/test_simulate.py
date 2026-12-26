@@ -62,7 +62,14 @@ from openmmpolymer.simulate import (
 )
 from openmmpolymer.stress import STRESS_ESTIMATOR_VERSION, StressError, affine_scale
 
-from .helpers import argon_context, bare_simulation, forbidden, rigid_rotor_system
+from .helpers import (
+    argon_cell,
+    argon_context,
+    bare_simulation,
+    ensemble_controls,
+    forbidden,
+    rigid_rotor_system,
+)
 
 
 @pytest.fixture(scope="module")
@@ -102,6 +109,20 @@ def _probe(
 def test_prepare_run_measures_the_cell_mass(argon_run: Any) -> None:
     """64 argon atoms, and the density arithmetic depends on it."""
     assert argon_run.total_mass_g_mol == pytest.approx(64 * 39.948, rel=1e-3)
+
+
+@pytest.mark.parametrize("control", ["barostat", "thermostat"])
+def test_prepare_run_refuses_a_system_that_brings_its_own_controls(
+    control: str,
+) -> None:
+    """Every stage adds its own, so an "NVT" stage would have moved the cell."""
+    box, system = argon_cell(64, 2.4)
+    for force in ensemble_controls(control):
+        system.addForce(force)
+    with pytest.raises(ValueError, match="must contain no barostat"):
+        prepare_run(
+            box, PolymerForceField("unused.xml", (), "AR", "smirnoff"), system=system
+        )
 
 
 @pytest.mark.parametrize("field", ["temperature_k", "duration_ps"])
@@ -1295,6 +1316,24 @@ def test_a_deformation_resumed_mid_ladder_keeps_the_original_origin(
     assert second.samples["segment_box_z_nm"][-1] / origin[2] - 1.0 == pytest.approx(
         second.samples["segment_strain"][-1]
     )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"total_ps": 2.0, "time_offset_ps": 5.0},
+        {"total_ps": 2.0, "time_offset_ps": 1.5},
+        # Without a total the bins span this chunk alone, from zero.
+        {"time_offset_ps": 1.0},
+    ],
+)
+def test_relax_refuses_a_chunk_that_runs_past_its_time_bins(
+    argon_run: Any, options: dict[str, Any]
+) -> None:
+    """Its late readings fall off the grid, and were dropped without a word."""
+    with pytest.raises(ValueError, match="would be dropped"):
+        run_relax(argon_run, duration_ps=1.0, strain_applied=True, **options)
+    assert not list(Path().iterdir())
 
 
 @pytest.mark.parametrize("option", ["baseline_ps", "ramp_ps", "time_offset_ps"])

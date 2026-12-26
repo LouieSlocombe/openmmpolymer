@@ -1177,7 +1177,7 @@ PRINTED: dict[str, tuple[Any, list[str]]] = {
             resolved=True,
             kww=None,
             prony=_fake(
-                equilibrium_mpa=1.234, n_active=3, n_terms=8, plateau_reached=False
+                equilibrium_mpa=1.234, n_active=3, n_terms=8, still_decaying=True
             ),
             linearity=_fake(strains=(0.01, 0.03), gap=0.052, linear=True),
         ),
@@ -1274,6 +1274,14 @@ def test_saved_analysis_detects_mechanics_and_any_accompanying_quench(
     if with_quench:
         assert "quenches:" in printed
         assert (directory / "analysis/tg.json").is_file()
+
+
+def test_saved_mechanics_are_refitted_over_the_strain_the_flag_asks_for() -> None:
+    write_deformation(Path("run"))
+    argv = ["--analyse", "run", "--no-figures", "--elastic-strain-limit", "0.004"]
+    assert main(argv) == 0
+    record = json.loads(Path("run/analysis/mechanics.json").read_text())
+    assert record["youngs"]["strain_limit"] == 0.004
 
 
 @pytest.mark.parametrize("kind", ["empty", "unmeasured", "structure_skipped"])

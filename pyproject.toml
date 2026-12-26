@@ -88,7 +88,7 @@ exclude_also = [
 select = ["B", "E4", "E7", "E9", "F", "I", "RUF", "SIM", "UP"]
 
 [tool.mypy]
-files = ["openmmpolymer", "tests"]
+files = ["openmmpolymer", "benchmarks", "examples", "tests"]
 python_version = "3.12"
 pretty = true
 strict = true
@@ -113,6 +113,15 @@ ignore_missing_imports = true
 module = ["forcefill", "forcefill.*"]
 follow_imports = "silent"
 ignore_missing_imports = true
+
+# The teaching script deliberately leaves its NumPy formulas free of type
+# scaffolding; its calls into the package are still checked.
+[[tool.mypy.overrides]]
+module = "first_principles"
+allow_incomplete_defs = true
+allow_untyped_calls = true
+allow_untyped_defs = true
+check_untyped_defs = true
 
 # TurboMACE is optional and built from source, so CI has neither it nor the
 # ASE and torch it runs through. Treated as untyped wherever they are present.

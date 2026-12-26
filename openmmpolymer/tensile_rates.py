@@ -27,6 +27,7 @@ from ._workflow import (
     rate_request,
     record_scan_request,
     record_start,
+    recorded_run_dirs,
     require_distinct,
     require_samples,
     resumable_record,
@@ -167,7 +168,8 @@ def validate_tensile_rate_scan(
         spec.max_total_ns,
         error=ValueError,
         message=lambda: (
-            f"Tensile rate scan needs {cost:.3g} ns across all rates and replicas, above max_total_ns={spec.max_total_ns:g}."
+            f"Tensile rate scan needs {cost:.3g} ns across all rates and replicas, "
+            f"above max_total_ns={spec.max_total_ns:g}."
         ),
     )
     return TensileRatePlan(property_name, settle, specs, cost)
@@ -306,10 +308,7 @@ def _directories(
             raise AnalysisError(
                 f"{path} records {recorded_property}, not {property_name}."
             )
-        names = record.get("run_dirs", [])
-        if not names:
-            raise AnalysisError(f"{path} records no rate directories.")
-        candidates = [root / name for name in names]
+        candidates = [root / name for name in recorded_run_dirs(path, record)]
         specs = record.get("request", {}).get("specs", [])
         if len(specs) != len(candidates):
             raise AnalysisError(f"{path} has inconsistent requested rate counts.")
@@ -402,7 +401,8 @@ def analyse_tensile_rates(
             notes = list(fit.notes)
             notes.extend(report.notes)
             notes.extend(
-                f"Recorded {key} is unavailable; cross-rate comparability is not fully verified."
+                f"Recorded {key} is unavailable; cross-rate comparability is not fully "
+                "verified."
                 for key in ("preparation", "system_sha256", "composition")
                 if key not in conditions
             )
